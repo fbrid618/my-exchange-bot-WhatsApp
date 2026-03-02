@@ -2,7 +2,7 @@ name: Daily Exchange Rate Bot
 
 on:
   schedule:
-    - cron: '0 2 * * *'  # 北京时间上午 9 点
+    - cron: '0 2 * * *'  # 北京时间上午 10 点
   workflow_dispatch:      # 允许手动测试
 
 jobs:
