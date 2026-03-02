@@ -23,7 +23,7 @@ jobs:
           python-version: '3.9'
 
       - name: 3. 安装依赖库
-        run: pip install requests
+        run: pip install requests yfinance
 
       - name: 4. 执行双重推送脚本
         # 这里的名字必须和你在 GitHub Secrets 里设置的一模一样
