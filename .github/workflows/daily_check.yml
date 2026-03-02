@@ -2,12 +2,16 @@ name: Daily Exchange Rate Bot
 
 on:
   schedule:
-    - cron: '0 2 * * *'  # 北京时间上午 10 点
-  workflow_dispatch:      # 允许手动测试
+    - cron: '0 1 * * *'
+  workflow_dispatch:
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    # 这一行非常重要，允许 Actions 提交文件回仓库
+    permissions:
+      contents: write
+      
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -25,3 +29,11 @@ jobs:
           CALLMEBOT_KEY: ${{ secrets.CALLMEBOT_KEY }}
           PHONE_NUMBER: ${{ secrets.PHONE_NUMBER }}
         run: python main.py
+
+      - name: Commit and Push changes
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add rates_db.json
+          git commit -m "Update history" || exit 0
+          git push
