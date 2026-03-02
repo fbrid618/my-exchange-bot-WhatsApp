@@ -1,57 +1,72 @@
 import requests
 import os
+import datetime
+from urllib.parse import quote
 
-# 配置信息（从 GitHub Secrets 读取）
+# 配置信息
 API_KEY = os.getenv("CALLMEBOT_KEY")
 PHONE = os.getenv("PHONE_NUMBER")
 
-def get_exchange_rates():
-    # 获取以美元 (USD) 为基准的所有汇率
-    url = "https://open.er-api.com/v6/latest/USD"
-    response = requests.get(url).json()
-    
-    if response.get("result") == "success":
-        rates = response['rates']
-        # 挑选你需要的货币
-        data = {
-            "CNY": rates.get("CNY"),
-            "SGD": rates.get("SGD"),
-            "MYR": rates.get("MYR"),
-            "AUD": rates.get("AUD")
-        }
-        return data
+def get_rates(date_str="latest"):
+    """
+    获取指定日期的汇率。
+    date_str 可以是 "latest" 或者 "YYYY/MM/DD"
+    """
+    if date_str == "latest":
+        url = "https://open.er-api.com/v6/latest/USD"
     else:
-        return None
+        url = f"https://open.er-api.com/v6/history/USD/{date_str}"
+        
+    try:
+        res = requests.get(url).json()
+        if res.get("result") == "success":
+            return res.get("rates")
+    except Exception as e:
+        print(f"请求失败 ({date_str}): {e}")
+    return None
 
 def send_whatsapp(message):
-    # 注意：CallMeBot 消息里的空格建议换成 + 号，或者让 requests 自动编码
-    url = "https://api.callmebot.com/whatsapp.php"
-    params = {
-        "phone": PHONE,
-        "apikey": API_KEY,
-        "text": message
-    }
-    res = requests.get(url, params=params)
-    if res.status_code == 200:
-        print("消息发送成功！")
-    else:
-        print(f"发送失败，状态码：{res.status_code}")
+    # 彻底解决汉字显示问题：使用 quote 进行 URL 编码
+    encoded_msg = quote(message)
+    url = f"https://api.callmebot.com/whatsapp.php?phone={PHONE}&apikey={API_KEY}&text={encoded_msg}"
+    res = requests.get(url)
+    return res.status_code == 200
 
 if __name__ == "__main__":
-    rates = get_exchange_rates()
+    # 1. 获取今天的最新汇率
+    current_rates = get_rates("latest")
     
-    if rates:
-        # 构建更精美的消息格式
-        msg = (
-            "🌍 *每日全球汇率快报*\n"
-            "----------------------------\n"
-            f"💵 1 USD = {rates['CNY']:.4f} CNY (人民币)\n"
-            f"🇸🇬 1 USD = {rates['SGD']:.4f} SGD (新币)\n"
-            f"🇲🇾 1 USD = {rates['MYR']:.4f} MYR (马币)\n"
-            f"🇦🇺 1 USD = {rates['AUD']:.4f} AUD (澳币)\n"
-            "----------------------------\n"
-            "💡 数据更新于: 刚刚"
-        )
-        send_whatsapp(msg)
-    else:
-        send_whatsapp("❌ 汇率获取失败，请检查 API 状态。")
+    # 2. 获取昨天的汇率 (UTC 时间)
+    yesterday = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime("%Y/%m/%d")
+    prev_rates = get_rates(yesterday)
+    
+    if current_rates and prev_rates:
+        targets = {
+            "CNY": "人民币",
+            "SGD": "新币",
+            "MYR": "马币",
+            "AUD": "澳币"
+        }
+        
+        msg_lines = ["🌍 *每日全球汇率快报*", "----------------------------"]
+        
+        for code, name in targets.items():
+            curr = current_rates.get(code)
+            prev = prev_rates.get(code)
+            
+            # 计算涨跌幅
+            change = ((curr - prev) / prev) * 100
+            symbol = "📈+" if change > 0 else "📉"
+            
+            msg_lines.append(f"{name}({code}): {curr:.4f}")
+            msg_lines.append(f"比昨日: {symbol}{change:.2f}%")
+            msg_lines.append("") # 加个空行更好看
+            
+        msg_lines.append("----------------------------")
+        msg_lines.append("💡 数据实时对比历史接口")
+        
+        full_msg = "\n".join(msg_lines)
+        if send_whatsapp(full_msg):
+            print("WhatsApp 发送成功！")
+        else:
+            print("发送失败，请检查 CallMeBot 设置。")
