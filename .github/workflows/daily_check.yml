@@ -2,14 +2,14 @@ name: Daily Exchange Rate Bot
 
 on:
   schedule:
-    # 北京时间 (UTC+8) 上午 09:50 对应 UTC 时间 01:50
+    # 定时任务：北京时间 (UTC+8) 上午 09:50 对应 UTC 时间 01:50
     - cron: '50 1 * * *'
-  workflow_dispatch:      # 允许手动点击按钮测试
+  workflow_dispatch:      # 允许你在 GitHub 页面手动点击按钮立即测试
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    # 核心：赋予 Actions 写入权限，以便保存昨天的汇率文件
+    # 重要：赋予 Actions 写入权限，否则无法保存对比数据，明天就看不到涨跌幅
     permissions:
       contents: write
       
@@ -17,7 +17,7 @@ jobs:
       - name: 1. 拉取仓库代码
         uses: actions/checkout@v4
 
-      - name: 2. 安装 Python
+      - name: 2. 安装 Python 环境
         uses: actions/setup-python@v4
         with:
           python-version: '3.9'
@@ -26,18 +26,19 @@ jobs:
         run: pip install requests
 
       - name: 4. 执行双重推送脚本
-        # 核心：将 GitHub Secrets 映射给 Python 环境，必须确保这里的名称与 Secret 一致
+        # 这里的名字必须和你在 GitHub Secrets 里设置的一模一样
         env:
           CALLMEBOT_KEY: ${{ secrets.CALLMEBOT_KEY }}
           PHONE_NUMBER: ${{ secrets.PHONE_NUMBER }}
           PUSH_KEY: ${{ secrets.PUSH_KEY }}
         run: python main.py
 
-      - name: 5. 自动保存今日汇率供明天对比
-        # 这一步会自动把 rates_db.json 提交回你的仓库
+      - name: 5. 自动提交并保存今日汇率文件
+        # 这一步会将生成的 rates_db.json 提交回你的仓库，实现“昨天 vs 今天”的对比
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           git add rates_db.json
+          # 如果文件没有变化，commit 会报错，所以加上 || echo 忽略错误
           git commit -m "Update exchange rate history [skip ci]" || echo "No changes to commit"
           git push
