@@ -2,7 +2,8 @@ name: Daily Exchange Rate Bot
 
 on:
   schedule:
-    - cron: '0 1 * * *'
+    # 北京时间 (UTC+8) 上午 09:50 对应 UTC 时间 01:50
+    - cron: '50 1 * * *'
   workflow_dispatch:
 
 jobs:
