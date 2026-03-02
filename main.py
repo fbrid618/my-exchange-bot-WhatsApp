@@ -3,50 +3,67 @@ import os
 import json
 from urllib.parse import quote
 
-# 环境变量配置
+# --- 配置区 (从 GitHub Secrets 读取) ---
 API_KEY = os.getenv("CALLMEBOT_KEY")
 PHONE = os.getenv("PHONE_NUMBER")
-PUSH_KEY = os.getenv("PUSH_KEY")  # 请确保在 GitHub Secrets 中添加了 PUSHDEER_KEY
+PUSH_KEY = os.getenv("PUSH_KEY")  # 这里填入你的 pushplus Token: 0a41...
 HISTORY_FILE = "rates_db.json"
 
 def get_latest_rates():
+    """获取最新汇率数据"""
     url = "https://open.er-api.com/v6/latest/USD"
     try:
-        res = requests.get(url, timeout=10).json()
+        res = requests.get(url, timeout=15).json()
         return res.get('rates') if res.get("result") == "success" else None
-    except:
+    except Exception as e:
+        print(f"获取汇率失败: {e}")
         return None
 
 def send_whatsapp(message):
-    """发送到 WhatsApp (编码版)"""
+    """发送到 WhatsApp (CallMeBot)"""
+    if not API_KEY or not PHONE:
+        print("WhatsApp 配置缺失")
+        return "No Config"
+    
     encoded_text = quote(message)
     url = f"https://api.callmebot.com/whatsapp.php?phone={PHONE}&apikey={API_KEY}&text={encoded_text}"
     try:
         r = requests.get(url, timeout=10)
+        print(f"WhatsApp 发送状态: {r.status_code}")
         return r.status_code
     except:
         return "Error"
 
-def send_to_wechat(text):
-    """发送到微信 (PushDeer)"""
-    if not PUSH_KEY: return "No Key"
-    url = "https://api2.pushdeer.com/message/push"
+def send_to_wechat_pushplus(text):
+    """发送到微信 (pushplus 推送加)"""
+    if not PUSH_KEY:
+        print("微信 PUSH_KEY 未设置")
+        return "No Key"
+    
+    # 按照 pushplus 接口文档构建
+    url = "http://www.pushplus.plus/send"
+    # 将换行符转为 HTML 的换行标签 <br> 以便在微信中完美显示
+    html_content = text.replace("\n", "<br>")
+    
     params = {
-        "pushkey": PUSH_KEY,
-        "text": "🌍 每日汇率快报",
-        "desp": text,
-        "type": "markdown"
+        "token": PUSH_KEY,
+        "title": "🌍 每日汇率快报",
+        "content": html_content,
+        "template": "html"
     }
+    
     try:
         r = requests.get(url, params=params, timeout=10)
+        print(f"微信 PushPlus 返回: {r.text}")
         return r.status_code
-    except:
+    except Exception as e:
+        print(f"微信发送异常: {e}")
         return "Error"
 
 if __name__ == "__main__":
     current = get_latest_rates()
     
-    # 读取历史数据
+    # 读取历史对比数据
     prev = {}
     if os.path.exists(HISTORY_FILE):
         try:
@@ -56,7 +73,7 @@ if __name__ == "__main__":
             prev = {}
 
     if current:
-        # 定义货币对应关系
+        # 定义需要监控的币种及其中文名
         currency_info = {
             "CNY": "🇨🇳 人民币",
             "SGD": "🇸🇬 新加坡元",
@@ -64,44 +81,40 @@ if __name__ == "__main__":
             "AUD": "🇦🇺 澳大利亚元"
         }
         
-        # --- 构建微信内容 (Markdown) ---
-        wechat_lines = ["### 🌍 全球汇率快报", "---"]
-        # --- 构建 WhatsApp 内容 (简洁 Emoji 版) ---
-        wa_lines = ["*💰 Global Rates*", "----------------"]
+        # --- 准备消息正文 ---
+        msg_lines = []
+        msg_lines.append("<b>📊 实时汇率监测报告</b>")
+        msg_lines.append("----------------------------")
 
         for code, cn_name in currency_info.items():
             curr_val = current.get(code)
             prev_val = prev.get(code)
             
-            # 计算波动
-            change_str = ""
+            line = f"{cn_name}: <b>{curr_val:.4f}</b>"
+            
+            # 计算涨跌幅
             if prev_val:
                 diff = ((curr_val - prev_val) / prev_val) * 100
                 symbol = "🔺+" if diff > 0 else "🔻"
-                change_str = f" ({symbol}{diff:.2f}%)"
-
-            # 填充微信
-            wechat_lines.append(f"**{cn_name}**: `{curr_val:.4f}` {change_str}")
-            # 填充 WhatsApp (只用国旗和代码)
-            wa_lines.append(f"{cn_name[:2]} {code}: {curr_val:.4f}{change_str}")
-
-        wechat_lines.append("---")
-        wechat_lines.append(f"> 昨天数据参考点: {prev.get('CNY', 'N/A')}")
+                line += f" ({symbol}{diff:.2f}%)"
+            
+            msg_lines.append(line)
         
-        wa_msg = "\n".join(wa_lines)
-        wechat_msg = "\n\n".join(wechat_lines)
-
-        # 执行双重发送
-        print("正在发送 WhatsApp...")
-        wa_status = send_whatsapp(wa_msg)
+        msg_lines.append("----------------------------")
+        msg_lines.append("<i>注: 涨跌参考点为昨日 09:50</i>")
         
-        print(f"正在发送微信 (Key: {PUSH_KEY[:5]}...)...")
-        we_status = send_to_wechat(wechat_msg)
-        
-        print(f"结果: WA:{wa_status}, WeChat:{we_status}")
+        full_message = "\n".join(msg_lines)
 
-        # 保存今日数据
+        # 1. 执行 WhatsApp 推送
+        send_whatsapp(full_message)
+        
+        # 2. 执行 微信 PushPlus 推送
+        send_to_wechat_pushplus(full_message)
+
+        # 3. 保存今日数据供明天对比
         with open(HISTORY_FILE, 'w') as f:
             json.dump(current, f)
+            
+        print("所有任务执行完毕。")
     else:
-        print("获取汇率失败。")
+        print("未能获取汇率，任务终止。")
