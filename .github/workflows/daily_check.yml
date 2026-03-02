@@ -1,29 +1,26 @@
 name: Daily Exchange Rate Bot
 
-# 触发条件
 on:
   schedule:
-    # 这里的 cron 表达式代表每天北京时间上午 9:00 运行 (UTC 1:00)
-    - cron: '0 1 * * *'
-  workflow_dispatch:      # 允许你在网页上手动点击按钮立即运行一次，方便测试
+    - cron: '0 2 * * *'  # 北京时间上午 9 点
+  workflow_dispatch:      # 允许手动测试
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
     steps:
-      - name: 1. 拉取仓库代码
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: 2. 安装 Python
+      - name: Set up Python
         uses: actions/setup-python@v4
         with:
           python-version: '3.9'
 
-      - name: 3. 安装依赖库
+      - name: Install dependencies
         run: pip install requests
 
-      - name: 4. 执行汇率脚本
-        # 这里把我们在 Settings 里存的 Secrets 映射给脚本使用
+      - name: Run script
         env:
           CALLMEBOT_KEY: ${{ secrets.CALLMEBOT_KEY }}
           PHONE_NUMBER: ${{ secrets.PHONE_NUMBER }}
