@@ -7,7 +7,6 @@ from urllib.parse import quote
 import yfinance as yf
 
 # --- 1. 配置区 ---
-# 对应 GitHub Secrets 中的名称
 API_KEY = os.getenv("CALLMEBOT_KEY")
 PHONE = os.getenv("PHONE_NUMBER")
 PUSH_KEY = os.getenv("PUSH_KEY") 
@@ -25,38 +24,31 @@ currency_info = {
 # --- 2. 数据获取函数 ---
 
 def get_rates():
-    """获取法定货币汇率"""
     url = "https://open.er-api.com/v6/latest/USD"
     try:
         res = requests.get(url, timeout=15).json()
         return res.get("rates", {})
-    except Exception as e:
-        print(f"获取汇率失败: {e}")
-        return {}
+    except: return {}
 
 def get_extra_data():
-    """使用 yfinance 获取行情数据"""
     data = {"BTC": 0, "GOLD": 0, "SP500": 0, "OIL": 0}
     try:
-        # ^GSPC: 标普500, CL=F: WTI原油, BTC-USD: 比特币, GC=F: 黄金期货
         tickers = yf.Tickers('^GSPC CL=F BTC-USD GC=F')
         data['SP500'] = tickers.tickers['^GSPC'].fast_info['last_price']
         data['OIL']   = tickers.tickers['CL=F'].fast_info['last_price']
         data['BTC']   = tickers.tickers['BTC-USD'].fast_info['last_price']
         data['GOLD']  = tickers.tickers['GC=F'].fast_info['last_price']
     except Exception as e:
-        print(f"获取雅虎财经数据失败: {e}")
+        print(f"获取行情失败: {e}")
     return data
 
-# --- 3. 发送函数 ---
+# --- 3. 推送函数 ---
 
 def send_whatsapp(message):
-    """WhatsApp 专用发送：转换 HTML 标签并进行 URL 编码"""
-    if not API_KEY or not PHONE:
-        print("WhatsApp 配置缺失")
-        return
+    """WhatsApp 专用：只发送精简版，确保穿透率"""
+    if not API_KEY or not PHONE: return
     
-    # 转换 HTML 标签为 WhatsApp 符号
+    # 转换标签并清理
     wa_text = message.replace("<b>", "*").replace("</b>", "*")
     wa_text = wa_text.replace("<i>", "_").replace("</i>", "_")
     wa_text = re.sub('<[^<]+?>', '', wa_text)
@@ -67,60 +59,46 @@ def send_whatsapp(message):
     try:
         headers = {'User-Agent': 'Mozilla/5.0'}
         r = requests.get(url, headers=headers, timeout=25)
-        print(f"WhatsApp 发送状态: {r.status_code}")
+        print(f"WhatsApp 发送尝试，状态码: {r.status_code}")
     except Exception as e:
         print(f"WhatsApp 发送异常: {e}")
 
 def send_pushplus(title, message):
-    """微信 PushPlus 发送"""
-    if not PUSH_KEY:
-        print("PushPlus Key 缺失")
-        return
-        
+    if not PUSH_KEY: return
     url = "http://www.pushplus.plus/send"
-    html_content = message.replace("\n", "<br>")
-    
     payload = {
         "token": PUSH_KEY,
         "title": title,
-        "content": html_content,
+        "content": message.replace("\n", "<br>"),
         "template": "html"
     }
-    
     try:
         r = requests.post(url, json=payload, timeout=25)
         print(f"PushPlus 返回结果: {r.text}")
-    except Exception as e:
-        print(f"PushPlus 发送异常: {e}")
+    except: pass
 
 # --- 4. 主程序逻辑 ---
 
 def main():
-    print("开始执行自动化任务...")
     rates = get_rates()
     extra = get_extra_data()
     current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    # 构造当前数据模型
     current_data = {
         "rates": {k: rates.get(k) for k in currency_info.keys()},
-        "BTC": extra['BTC'], 
-        "GOLD": extra['GOLD'],
-        "SP500": extra['SP500'], 
-        "OIL": extra['OIL'],
+        "BTC": extra['BTC'], "GOLD": extra['GOLD'],
+        "SP500": extra['SP500'], "OIL": extra['OIL'],
         "time": current_time
     }
 
-    # 读取历史对比数据
     last_data = {}
     if os.path.exists(HISTORY_FILE):
         try:
             with open(HISTORY_FILE, "r") as f:
                 last_data = json.load(f)
-        except:
-            last_data = {}
+        except: last_data = {}
 
-    # 构建消息正文
+    # 构建全量版 (用于微信)
     msg_lines = [
         "🌐 <b>水无溢 · 全球金融周报</b>",
         f"📅 {current_time}",
@@ -128,7 +106,6 @@ def main():
         "<b>💱 汇率行情</b>"
     ]
 
-    # 1. 货币汇率逻辑
     for code, name in currency_info.items():
         curr_v = current_data["rates"].get(code, 0)
         last_v = last_data.get("rates", {}).get(code, curr_v)
@@ -139,7 +116,6 @@ def main():
     msg_lines.append("----------------------------")
     msg_lines.append("<b>📈 股市 & 指数</b>")
     
-    # 2. 标普500逻辑
     sp_curr = current_data["SP500"]
     sp_last = last_data.get("SP500", sp_curr)
     sp_diff = ((sp_curr - sp_last) / sp_last * 100) if (sp_last and sp_last != 0) else 0
@@ -148,7 +124,6 @@ def main():
     msg_lines.append("----------------------------")
     msg_lines.append("<b>🔥 大宗商品 & 加密币</b>")
 
-    # 3. 黄金、原油、比特币逻辑 (修复后的稳定版)
     items = [
         ("🏆 黄金", current_data["GOLD"], last_data.get("GOLD", 0), "✨+", "👇"),
         ("🛢️ 原油", current_data["OIL"], last_data.get("OIL", 0), "⛽+", "📉"),
@@ -159,13 +134,7 @@ def main():
         if not last or last == 0: last = curr
         d = ((curr - last) / last * 100)
         s = up if d > 0 else down
-        
-        # 针对不同币种格式化
-        if "比特币" in label:
-            val_str = f"{curr:,.0f}"
-        else:
-            val_str = f"{curr:,.2f}"
-            
+        val_str = f"{curr:,.0f}" if "比特币" in label else f"{curr:,.2f}"
         msg_lines.append(f"{label}: <b>${val_str}</b> ({s}{abs(d):.2f}%)")
 
     msg_lines.append("----------------------------")
@@ -173,15 +142,20 @@ def main():
     
     full_msg = "\n".join(msg_lines)
 
-    # 5. 执行推送
-    print("正在推送至 WhatsApp 和 微信...")
-    send_whatsapp(full_msg)
-    send_pushplus("🌐 全球金融行情简报", full_msg)
+    # --- 5. 智能分流发送 ---
+    
+    # 构建精简版 (只发汇率和比特币，确保长度不超标)
+    wa_summary = "\n".join(msg_lines[:10]) # 标题 + 时间 + 5种汇率
+    wa_summary += f"\n₿ 比特币: ${current_data['BTC']:,.0f}\n\n(详细行情请查看微信)"
+
+    print("正在推送至双端...")
+    send_whatsapp(wa_summary) # WhatsApp 发简版
+    send_pushplus("🌐 全球金融行情简报", full_msg) # 微信发全版
 
     # 6. 保存数据
     with open(HISTORY_FILE, "w") as f:
         json.dump(current_data, f)
-    print("任务全部完成！")
+    print("全部执行完毕。")
 
 if __name__ == "__main__":
     main()
