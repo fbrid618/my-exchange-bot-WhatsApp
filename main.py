@@ -44,11 +44,14 @@ def get_extra_data():
 
 def send_whatsapp(message):
     if not API_KEY or not PHONE: return
-    # 将 HTML 标签转换为 WhatsApp 的 *加粗* 语法
+    # 将 HTML 加粗转为 WhatsApp 加粗
     wa_text = message.replace("<b>", "*").replace("</b>", "*")
     wa_text = re.sub('<[^<]+?>', '', wa_text)
+    
+    # 彻底进行 URL 编码转换
     encoded_text = quote(wa_text)
     url = f"https://api.callmebot.com/whatsapp.php?phone={PHONE}&apikey={API_KEY}&text={encoded_text}"
+    
     try:
         headers = {'User-Agent': 'Mozilla/5.0'}
         r = requests.get(url, headers=headers, timeout=25)
@@ -92,7 +95,7 @@ def main():
                 last_data = json.load(f)
         except: last_data = {}
 
-    # --- A. 构造 WhatsApp 专用精简英文版 (无图标、去逗号) ---
+    # --- A. 构造 WhatsApp 专用精简英文版 (防吞首位数字优化版) ---
     wa_lines = [
         "Daily Finance Brief",
         f"Date: {current_time}",
@@ -102,16 +105,18 @@ def main():
         curr_v = current_data["rates"].get(code, 0)
         last_v = last_data.get("rates", {}).get(code, curr_v)
         diff = ((curr_v - last_v) / last_v * 100) if (last_v and last_v != 0) else 0
-        wa_lines.append(f"{code}: {curr_v:.4f} ({'+' if diff > 0 else '-'}{abs(diff):.2f}%)")
+        # 在 %) 后面显式加空格，切断与下一行的编码关联
+        wa_lines.append(f"{code}: {curr_v:.4f} ({'+' if diff > 0 else '-'}{abs(diff):.2f}%) ")
     
-    # 特别处理 BTC：去掉逗号防止 WhatsApp 截断
+    # 特别保护 BTC：去掉逗号，并在前面加符号打破 URL 编码误判
     btc_val_plain = f"{current_data['BTC']:.0f}"
-    wa_lines.append(f"BTC: ${btc_val_plain}")
+    wa_lines.append(f" > BTC: ${btc_val_plain}") 
+    
     wa_lines.append("----------------------------")
     wa_lines.append("Details in WeChat.")
     wa_msg = "\n".join(wa_lines)
 
-    # --- B. 构造 微信 专用全量版 (中文、图标、全数据) ---
+    # --- B. 构造 微信 专用全量版 ---
     full_lines = [
         "🌐 <b>水无溢 · 全球金融快报</b>",
         f"📅 {current_time}",
@@ -132,7 +137,7 @@ def main():
 
     full_lines.append("----------------------------")
     
-    # 核心汇率
+    # 核心汇率 (中文)
     cn_names = {"CNY":"人民币", "SGD":"新加坡元", "MYR":"马来西亚林吉特", "AUD":"澳大利亚元", "JPY":"日元"}
     for code in currency_info.keys():
         curr_v = current_data["rates"].get(code, 0)
@@ -153,7 +158,7 @@ def main():
         if not last or last == 0: last = curr
         d = ((curr - last) / last * 100)
         s = up if d > 0 else down
-        # 微信端保留漂亮的分隔符
+        # 微信端保留千分位逗号
         v_str = f"{curr:,.0f}" if "比特币" in label else f"{curr:,.2f}"
         full_lines.append(f"{label}: <b>${v_str}</b> ({s}{abs(d):.2f}%)")
 
@@ -161,8 +166,7 @@ def main():
     full_lines.append("<i>Source: Yahoo & ER-API</i>")
     full_msg = "\n".join(full_lines)
 
-    # 推送
-    print(f"Time: {current_time} - Sending data...")
+    # 执行分流推送
     send_whatsapp(wa_msg)
     send_pushplus(f"🌐 金融简报 ({current_time})", full_msg)
 
