@@ -36,6 +36,8 @@ jobs:
           CALLMEBOT_KEY: ${{ secrets.CALLMEBOT_KEY }}
           PHONE_NUMBER: ${{ secrets.PHONE_NUMBER }}
           PUSH_KEY: ${{ secrets.PUSH_KEY }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: python main.py
 
       - name: 5. 自动提交并保存今日汇率文件
