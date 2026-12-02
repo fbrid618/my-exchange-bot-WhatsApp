@@ -16,15 +16,19 @@ jobs:
       
     steps:
       - name: 1. 拉取仓库代码
-        uses: actions/checkout@v4
+        # 升级到 v5 以适配 Node.js 24，消除警告
+        uses: actions/checkout@v5
 
       - name: 2. 安装 Python 环境
-        uses: actions/setup-python@v4
+        # 升级到 v6 并使用 Python 3.12（Ubuntu 26.04 原生支持且兼容性最佳）
+        uses: actions/setup-python@v6
         with:
-          python-version: '3.9'
+          python-version: '3.12'
 
       - name: 3. 安装依赖库
-        run: pip install requests yfinance
+        run: |
+            python -m pip install --upgrade pip
+            pip install requests yfinance
 
       - name: 4. 执行双重推送脚本
         # 这里的名字必须和你在 GitHub Secrets 里设置的一模一样
