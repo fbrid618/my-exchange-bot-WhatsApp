@@ -73,6 +73,10 @@ def send_telegram(message):
         print("Telegram Error: 环境变量 TG_TOKEN 或 TG_CHAT_ID 未配置")
         return
 
+    # 如果传入的是列表，自动用换行符拼接为字符串，防止出现 ["\uXXXX"] 格式
+    if isinstance(message, list):
+        message = "\n".join(str(line) for line in message)
+
     url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
     payload = {
         "chat_id": tg_chat_id,
