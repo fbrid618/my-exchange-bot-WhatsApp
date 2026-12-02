@@ -66,6 +66,28 @@ def send_pushplus(title, message):
     try: requests.post("http://www.pushplus.plus/send", json=payload, timeout=25)
     except: pass
 
+def send_telegram(message):
+    tg_token = os.getenv("TG_TOKEN")
+    tg_chat_id = os.getenv("TG_CHAT_ID")
+    if not tg_token or not tg_chat_id:
+        print("Telegram Error: 环境变量 TG_TOKEN 或 TG_CHAT_ID 未配置")
+        return
+
+    url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+    payload = {
+        "chat_id": tg_chat_id,
+        "text": message,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True
+    }
+    try:
+        r = requests.post(url, json=payload, timeout=20)
+        print(f"Telegram Status: {r.status_code}")
+        if r.status_code != 200:
+            print(f"Telegram Response: {r.text}")
+    except Exception as e:
+        print(f"Telegram Exception: {e}")
+
 # --- 4. 主程序 ---
 
 def main():
@@ -145,6 +167,7 @@ def main():
     # 推送
     send_whatsapp("\n".join(wa_lines))
     send_pushplus(f"🌐 金融简报 ({current_time})", "\n".join(full_lines))
+    send_telegram(full_lines)
 
     # 存档
     with open(HISTORY_FILE, "w") as f: json.dump({"rates": rates}, f)
