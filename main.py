@@ -46,13 +46,19 @@ def get_rates():
 # --- 3. 推送函数 ---
 
 def send_whatsapp(message):
-    if not API_KEY or not PHONE: return
+    if not API_KEY or not PHONE:
+        print("WhatsApp Error: 环境变量未读取到")
+        return
     wa_text = message.replace("<b>", "*").replace("</b>", "*")
     wa_text = re.sub('<[^<]+?>', '', wa_text)
     url = f"https://api.callmebot.com/whatsapp.php?phone={PHONE}&apikey={API_KEY}&text={quote(wa_text)}"
     try:
-        requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=25)
-    except: pass
+        r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=25)
+        # 打印状态码和服务器返回的前 150 个字符
+        print(f"WhatsApp Status: {r.status_code}")
+        print(f"WhatsApp Response: {r.text[:150]}")
+    except Exception as e:
+        print(f"WhatsApp Exception: {e}")
 
 def send_pushplus(title, message):
     if not PUSH_KEY: return
