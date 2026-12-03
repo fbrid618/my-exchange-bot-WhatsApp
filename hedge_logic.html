@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>水无溢 · 宏观流动性危机与能源黄金对冲大屏</title>
+<style>
+  :root {
+    --bg-page: #f3f6fb;
+    --bg-card: #ffffff;
+    --text-main: #0f172a;
+    --text-sub: #475569;
+    --text-muted: #64748b;
+    --border-light: #e2e8f0;
+    --accent-red: #dc2626;
+    --accent-red-bg: #fef2f2;
+    --accent-blue: #2563eb;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg-page);
+    color: var(--text-main);
+    margin: 0;
+    padding: 24px 16px;
+    line-height: 1.6;
+  }
+  .container { max-width: 1000px; margin: 0 auto; }
+  .banner {
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-left: 6px solid var(--accent-red);
+    border-radius: 14px;
+    padding: 24px 28px;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+    margin-bottom: 24px;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    background: var(--accent-red-bg);
+    color: var(--accent-red);
+    border: 1px solid #fecaca;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 4px 14px;
+    border-radius: 999px;
+  }
+  h1 { margin: 12px 0 6px; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+  .timestamp { color: var(--text-muted); font-size: 13px; }
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+    margin-bottom: 24px;
+  }
+  .metric-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-radius: 14px;
+    padding: 20px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+  }
+  .metric-label { font-size: 13px; font-weight: 600; color: var(--text-muted); }
+  .metric-value { font-size: 30px; font-weight: 800; margin: 8px 0 6px; color: var(--accent-red); }
+  .metric-value.blue { color: var(--accent-blue); }
+  .metric-value.dark { color: var(--text-main); }
+  .metric-note { font-size: 12.5px; color: var(--text-sub); }
+  .panel {
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-radius: 14px;
+    padding: 24px 28px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+    margin-bottom: 20px;
+  }
+  .panel h2 {
+    margin: 0 0 16px;
+    font-size: 18px;
+    font-weight: 700;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-light);
+  }
+  .step-list { list-style: none; padding: 0; margin: 0; }
+  .step-list li {
+    padding: 12px 16px;
+    background: #f8fafc;
+    border-radius: 10px;
+    border: 1px solid var(--border-light);
+    margin-bottom: 12px;
+    font-size: 14.5px;
+    color: var(--text-sub);
+  }
+  .step-list li strong { color: var(--text-main); }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="banner">
+    <div class="status-pill">🚨 HIGH RISK ALERT · 离岸美元流动性双指标突破 50 BP</div>
+    <h1>FRA-OIS 信用压力与跨资产对冲决策看板</h1>
+    <div class="timestamp">警报生成时间：2026-12-03 21:40:36 (UTC+8) ｜ 数据源：Yahoo Finance &amp; Open ER-API</div>
+  </div>
+
+  <div class="metrics-grid">
+    <div class="metric-card">
+      <div class="metric-label">3M 美债利差 (^IRX - ^FEDFUNDS)</div>
+      <div class="metric-value">0.0 BP</div>
+      <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>短端国债流动性溢价与避险抢筹信号</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">泰德利差 (TED Spread)</div>
+      <div class="metric-value">0.0 BP</div>
+      <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>银行间同业拆借信用违约与融资紧缩</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">金油比 (Gold / Brent)</div>
+      <div class="metric-value blue">41.86</div>
+      <div class="metric-note">黄金：$3,786.00/oz<br>布伦特原油：$90.45/bbl</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">美元指数 &amp; 10Y美债</div>
+      <div class="metric-value dark">104.98</div>
+      <div class="metric-note">10Y 美债收益率：5.026%<br>监控离岸美元回流强度</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>🛡️ 极端流动性冲击下的“能源 vs 黄金”对冲执行纪律</h2>
+    <ul class="step-list">
+      <li><strong>1. 流动性挤兑初期（Cash is King）：</strong>双指标同步站上 50 BP 意味着离岸美元出现阶段性“钱荒”，机构往往无差别抛售高流动性资产（包括黄金与美股）换取美元现金。此时应削减高贝塔权益仓位，保留充足美元短债或现金头寸。</li>
+      <li><strong>2. 滞胀与供给冲击情景（多原油 / 观望黄金）：</strong>若利差飙升由地缘冲突推升油价、迫使美联储维持高利率引发，原油在供给缺口下表现强于黄金；需密切关注原油突破关键阻力后的通胀传导。</li>
+      <li><strong>3. 信用危机与央行救市拐点（做多金油比：多黄金 / 空原油）：</strong>一旦央行启动常备回购便利（SRF）或紧急降息注入流动性，工业需求预期走弱将压制原油，而黄金将率先摆脱抛压并开启主升浪。</li>
+    </ul>
+  </div>
+</div>
+</body>
+</html>
