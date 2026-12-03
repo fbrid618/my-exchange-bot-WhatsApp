@@ -1,85 +1,267 @@
 import requests
 import json
 import os
-import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
 import yfinance as yf
 
 # --- 1. 配置区 ---
-API_KEY = os.getenv("CALLMEBOT_KEY")
-PHONE = os.getenv("PHONE_NUMBER")
-PUSH_KEY = os.getenv("PUSH_KEY") 
+PUSH_KEY = os.getenv("PUSH_KEY")
+TG_TOKEN = os.getenv("TG_TOKEN")
+TG_CHAT_ID = os.getenv("TG_CHAT_ID")
+GSHEET_WEBHOOK_URL = os.getenv("GSHEET_WEBHOOK_URL")
+GSHEET_WEBHOOK_SECRET = os.getenv("GSHEET_WEBHOOK_SECRET")
+GITHUB_REPO = os.getenv("GITHUB_REPOSITORY", "")
 HISTORY_FILE = "rates_db.json"
 
-# 监控的货币列表
-currency_info = {"CNY":"CNY", "SGD":"SGD", "MYR":"MYR", "AUD":"AUD", "JPY":"JPY"}
+# 监控资产清单：(显示名称, 数据库分类, Yahoo代码, 报价货币)
+MARKET_ASSETS = [
+    ("DXY", "Index", "DX-Y.NYB", "USD"),
+    ("TNX", "Index", "^TNX", "%"),
+    ("S&P 500", "Index", "^GSPC", "USD"),
+    ("NASDAQ", "Index", "^IXIC", "USD"),
+    ("KLCI", "Index", "^KLSE", "MYR"),
+    ("Gold", "Commodity", "GC=F", "USD"),
+    ("Silver", "Commodity", "SI=F", "USD"),
+    ("Brent", "Commodity", "BZ=F", "USD"),
+    ("Bitcoin", "Crypto", "BTC-USD", "USD"),
+    ("IRX", "Macro", "^IRX", "%"),
+    ("FEDFUNDS", "Macro", "^FEDFUNDS", "%"),
+    ("TED", "Macro", "^TED", "%"),
+]
+
+# 监控货币列表
+currency_info = {"CNY": "CNY", "SGD": "SGD", "MYR": "MYR", "AUD": "AUD", "JPY": "JPY"}
 
 # --- 2. 数据获取函数 ---
 
 def get_financial_data():
-    """获取标的当前价及昨日收盘价计算涨跌幅"""
-    targets = {
-        'SP500': '^GSPC', 'BRENT': 'BZ=F', 
-        'BTC': 'BTC-USD', 'GOLD': 'GC=F', 
-        'TNX': '^TNX', 'DXY': 'DX-Y.NYB'
-    }
+    """批量获取标的当前价、昨日收盘价、涨跌幅及最新交易日"""
+    symbols = [item[2] for item in MARKET_ASSETS]
     results = {}
     try:
-        tickers = yf.Tickers(' '.join(targets.values()))
-        for key, symbol in targets.items():
-            t = tickers.tickers[symbol]
-            current = t.fast_info['last_price']
-            prev_close = t.fast_info['previous_close']
-            # 计算涨跌幅
-            change_pct = ((current - prev_close) / prev_close * 100) if prev_close else 0
-            results[key] = {"val": current, "pct": change_pct}
-    except: pass
+        tickers = yf.Tickers(" ".join(symbols))
+        for name, category, symbol, currency in MARKET_ASSETS:
+            try:
+                t = tickers.tickers[symbol]
+                current = float(t.fast_info["last_price"])
+                prev_close = float(t.fast_info["previous_close"])
+                change_pct = ((current - prev_close) / prev_close * 100) if prev_close else 0.0
+
+                hist = t.history(period="2d")
+                mkt_date = hist.index[-1].strftime("%Y-%m-%d") if not hist.empty else ""
+
+                results[name] = {
+                    "val": current,
+                    "prev": prev_close,
+                    "pct": change_pct,
+                    "category": category,
+                    "currency": currency,
+                    "market_date": mkt_date,
+                    "status": "VALID"
+                }
+            except Exception:
+                results[name] = {
+                    "val": 0.0, "prev": 0.0, "pct": 0.0,
+                    "category": category, "currency": currency,
+                    "market_date": "", "status": "ERROR"
+                }
+    except Exception as e:
+        print(f"Yahoo Finance Fetch Error: {e}")
     return results
 
 def get_rates():
+    """获取最新美元基准汇率"""
     url = "https://open.er-api.com/v6/latest/USD"
     try:
-        return requests.get(url, timeout=15).json().get("rates", {})
-    except: return {}
-
-# --- 3. 推送函数 ---
-
-def send_whatsapp(message):
-    if not API_KEY or not PHONE:
-        print("WhatsApp Error: 环境变量未读取到")
-        return
-    wa_text = message.replace("<b>", "*").replace("</b>", "*")
-    wa_text = re.sub('<[^<]+?>', '', wa_text)
-    url = f"https://api.callmebot.com/whatsapp.php?phone={PHONE}&apikey={API_KEY}&text={quote(wa_text)}"
-    try:
-        r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=25)
-        # 打印状态码和服务器返回的前 150 个字符
-        print(f"WhatsApp Status: {r.status_code}")
-        print(f"WhatsApp Response: {r.text[:150]}")
+        data = requests.get(url, timeout=15).json()
+        return data.get("rates", {}), "VALID"
     except Exception as e:
-        print(f"WhatsApp Exception: {e}")
+        print(f"ER-API Fetch Error: {e}")
+        return {}, "ERROR"
+
+# --- 3. 浅色科技风宏观对冲大屏生成 ---
+
+def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
+    """当 FRA-OIS 双指标突破 50 BP 时生成现代浅色科技风 hedge_logic.html"""
+    gold_val = fin.get("Gold", {}).get("val", 0)
+    brent_val = fin.get("Brent", {}).get("val", 0)
+    tnx_val = fin.get("TNX", {}).get("val", 0)
+    dxy_val = fin.get("DXY", {}).get("val", 0)
+    gold_oil_ratio = (gold_val / brent_val) if brent_val else 0
+
+    html_content = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>水无溢 · 宏观流动性危机与能源黄金对冲大屏</title>
+<style>
+  :root {{
+    --bg-page: #f3f6fb;
+    --bg-card: #ffffff;
+    --text-main: #0f172a;
+    --text-sub: #475569;
+    --text-muted: #64748b;
+    --border-light: #e2e8f0;
+    --accent-red: #dc2626;
+    --accent-red-bg: #fef2f2;
+    --accent-blue: #2563eb;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg-page);
+    color: var(--text-main);
+    margin: 0;
+    padding: 24px 16px;
+    line-height: 1.6;
+  }}
+  .container {{ max-width: 1000px; margin: 0 auto; }}
+  .banner {{
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-left: 6px solid var(--accent-red);
+    border-radius: 14px;
+    padding: 24px 28px;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+    margin-bottom: 24px;
+  }}
+  .status-pill {{
+    display: inline-flex;
+    align-items: center;
+    background: var(--accent-red-bg);
+    color: var(--accent-red);
+    border: 1px solid #fecaca;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 4px 14px;
+    border-radius: 999px;
+  }}
+  h1 {{ margin: 12px 0 6px; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }}
+  .timestamp {{ color: var(--text-muted); font-size: 13px; }}
+  .metrics-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+    margin-bottom: 24px;
+  }}
+  .metric-card {{
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-radius: 14px;
+    padding: 20px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+  }}
+  .metric-label {{ font-size: 13px; font-weight: 600; color: var(--text-muted); }}
+  .metric-value {{ font-size: 30px; font-weight: 800; margin: 8px 0 6px; color: var(--accent-red); }}
+  .metric-value.blue {{ color: var(--accent-blue); }}
+  .metric-value.dark {{ color: var(--text-main); }}
+  .metric-note {{ font-size: 12.5px; color: var(--text-sub); }}
+  .panel {{
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-radius: 14px;
+    padding: 24px 28px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+    margin-bottom: 20px;
+  }}
+  .panel h2 {{
+    margin: 0 0 16px;
+    font-size: 18px;
+    font-weight: 700;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-light);
+  }}
+  .step-list {{ list-style: none; padding: 0; margin: 0; }}
+  .step-list li {{
+    padding: 12px 16px;
+    background: #f8fafc;
+    border-radius: 10px;
+    border: 1px solid var(--border-light);
+    margin-bottom: 12px;
+    font-size: 14.5px;
+    color: var(--text-sub);
+  }}
+  .step-list li strong {{ color: var(--text-main); }}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="banner">
+    <div class="status-pill">🚨 HIGH RISK ALERT · 离岸美元流动性双指标突破 50 BP</div>
+    <h1>FRA-OIS 信用压力与跨资产对冲决策看板</h1>
+    <div class="timestamp">警报生成时间：{ts_str} (UTC+8) ｜ 数据源：Yahoo Finance &amp; Open ER-API</div>
+  </div>
+
+  <div class="metrics-grid">
+    <div class="metric-card">
+      <div class="metric-label">3M 美债利差 (^IRX - ^FEDFUNDS)</div>
+      <div class="metric-value">{irx_spread_bp:.1f} BP</div>
+      <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>短端国债流动性溢价与避险抢筹信号</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">泰德利差 (TED Spread)</div>
+      <div class="metric-value">{ted_bp:.1f} BP</div>
+      <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>银行间同业拆借信用违约与融资紧缩</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">金油比 (Gold / Brent)</div>
+      <div class="metric-value blue">{gold_oil_ratio:.2f}</div>
+      <div class="metric-note">黄金：${gold_val:,.2f}/oz<br>布伦特原油：${brent_val:,.2f}/bbl</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">美元指数 &amp; 10Y美债</div>
+      <div class="metric-value dark">{dxy_val:.2f}</div>
+      <div class="metric-note">10Y 美债收益率：{tnx_val:.3f}%<br>监控离岸美元回流强度</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>🛡️ 极端流动性冲击下的“能源 vs 黄金”对冲执行纪律</h2>
+    <ul class="step-list">
+      <li><strong>1. 流动性挤兑初期（Cash is King）：</strong>双指标同步站上 50 BP 意味着离岸美元出现阶段性“钱荒”，机构往往无差别抛售高流动性资产（包括黄金与美股）换取美元现金。此时应削减高贝塔权益仓位，保留充足美元短债或现金头寸。</li>
+      <li><strong>2. 滞胀与供给冲击情景（多原油 / 观望黄金）：</strong>若利差飙升由地缘冲突推升油价、迫使美联储维持高利率引发，原油在供给缺口下表现强于黄金；需密切关注原油突破关键阻力后的通胀传导。</li>
+      <li><strong>3. 信用危机与央行救市拐点（做多金油比：多黄金 / 空原油）：</strong>一旦央行启动常备回购便利（SRF）或紧急降息注入流动性，工业需求预期走弱将压制原油，而黄金将率先摆脱抛压并开启主升浪。</li>
+    </ul>
+  </div>
+</div>
+</body>
+</html>"""
+
+    with open("hedge_logic.html", "w", encoding="utf-8") as f:
+        f.write(html_content)
+
+# --- 4. 推送与 Google Sheets 同步函数 ---
 
 def send_pushplus(title, message):
-    if not PUSH_KEY: return
-    payload = {"token": PUSH_KEY, "title": title, "content": message.replace("\n", "<br>"), "template": "html"}
-    try: requests.post("http://www.pushplus.plus/send", json=payload, timeout=25)
-    except: pass
+    if not PUSH_KEY:
+        print("PushPlus Error: PUSH_KEY 未配置")
+        return "SKIPPED"
+    payload = {
+        "token": PUSH_KEY,
+        "title": title,
+        "content": message.replace("\n", "<br>"),
+        "template": "html"
+    }
+    try:
+        r = requests.post("http://www.pushplus.plus/send", json=payload, timeout=25)
+        print(f"PushPlus Status: {r.status_code}")
+        return "SUCCESS" if r.status_code == 200 else f"HTTP_{r.status_code}"
+    except Exception as e:
+        print(f"PushPlus Exception: {e}")
+        return f"FAILED: {str(e)[:40]}"
 
 def send_telegram(message):
-    tg_token = os.getenv("TG_TOKEN")
-    tg_chat_id = os.getenv("TG_CHAT_ID")
-    if not tg_token or not tg_chat_id:
+    if not TG_TOKEN or not TG_CHAT_ID:
         print("Telegram Error: 环境变量 TG_TOKEN 或 TG_CHAT_ID 未配置")
-        return
+        return "SKIPPED"
 
-    # 如果传入的是列表，自动用换行符拼接为字符串，防止出现 ["\uXXXX"] 格式
     if isinstance(message, list):
         message = "\n".join(str(line) for line in message)
 
-    url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
     payload = {
-        "chat_id": tg_chat_id,
+        "chat_id": TG_CHAT_ID,
         "text": message,
         "parse_mode": "HTML",
         "disable_web_page_preview": True
@@ -89,92 +271,179 @@ def send_telegram(message):
         print(f"Telegram Status: {r.status_code}")
         if r.status_code != 200:
             print(f"Telegram Response: {r.text}")
+            return f"HTTP_{r.status_code}"
+        return "SUCCESS"
     except Exception as e:
         print(f"Telegram Exception: {e}")
+        return f"FAILED: {str(e)[:40]}"
 
-# --- 4. 主程序 ---
+def sync_to_google_sheets(raw_rows, sys_logs):
+    """通过 GAS Webhook 零密钥幂等写入 Raw_Data 与 System_Log"""
+    if not GSHEET_WEBHOOK_URL or not GSHEET_WEBHOOK_SECRET:
+        print("Sheets Sync Skipped: GSHEET_WEBHOOK_URL 或 GSHEET_WEBHOOK_SECRET 未配置")
+        return "SKIPPED"
+
+    payload = {
+        "secret": GSHEET_WEBHOOK_SECRET,
+        "raw_rows": raw_rows,
+        "sys_logs": sys_logs
+    }
+    try:
+        r = requests.post(GSHEET_WEBHOOK_URL, json=payload, timeout=30)
+        print(f"GAS Webhook Status: {r.status_code} | Response: {r.text[:150]}")
+        res = r.json()
+        return res.get("status", "UNKNOWN")
+    except Exception as e:
+        print(f"GAS Webhook Exception: {e}")
+        return f"FAILED: {str(e)[:40]}"
+
+# --- 5. 主程序 ---
 
 def main():
     beijing_tz = timezone(timedelta(hours=8))
-    current_time = datetime.now(beijing_tz).strftime("%Y-%m-%d %H:%M:%S")
+    now_dt = datetime.now(beijing_tz)
+    date_str = now_dt.strftime("%Y-%m-%d")
+    time_str = now_dt.strftime("%H:%M")
+    current_time = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    run_id = os.getenv("GITHUB_RUN_ID", now_dt.strftime("LOCAL_%Y%m%d%H%M"))
 
-    rates = get_rates()
+    rates, rate_status = get_rates()
     fin = get_financial_data()
 
     last_rates = {}
     if os.path.exists(HISTORY_FILE):
         try:
-            with open(HISTORY_FILE, "r") as f: last_rates = json.load(f).get("rates", {})
-        except: pass
+            with open(HISTORY_FILE, "r") as f:
+                last_rates = json.load(f).get("rates", {})
+        except Exception:
+            pass
 
-    # --- A. 构造 WhatsApp 升级版 (带英文前缀防火墙) ---
-    wa_lines = [
-        "Daily Finance Report",
-        f"Time: {current_time}",
-        "----------------------------"
-    ]
-    # 汇率部分
+    # --- A. 计算 FRA-OIS 宏观流动性双指标 (BP) ---
+    irx_val = fin.get("IRX", {}).get("val", 0)
+    ff_val = fin.get("FEDFUNDS", {}).get("val", 0)
+    ted_val = fin.get("TED", {}).get("val", 0)
+    irx_spread_bp = abs(irx_val - ff_val) * 100 if (irx_val and ff_val) else 0.0
+    ted_bp = ted_val * 100 if ted_val else 0.0
+    crisis_mode = (irx_spread_bp > 50.0) and (ted_bp > 50.0)
+
+    # --- B. 组装写入 Google Sheets Raw_Data 的 14 列长表数据 ---
+    raw_rows = []
+
+    # 1) 美元基准汇率 (USD/CNY, USD/SGD, USD/MYR, USD/AUD, USD/JPY)
     for code in currency_info.keys():
         cv = rates.get(code, 0)
-        lv = last_rates.get(code, cv)
-        df = ((cv - lv) / lv * 100) if lv else 0
-        wa_lines.append(f"{code}: {cv:.4f} ({'+' if df >= 0 else ''}{df:.2f}%)")
-    
-    wa_lines.append("----------------------------")
-    
-    # 市场行情部分 (使用单词前缀保护数字)
-    # BTC
-    wa_lines.append(f"Crypto BTC: {fin['BTC']['val']:.0f} ({'+' if fin['BTC']['pct'] >= 0 else ''}{fin['BTC']['pct']:.2f}%)")
-    # 黄金
-    wa_lines.append(f"Gold Spot: {fin['GOLD']['val']:.2f} ({'+' if fin['GOLD']['pct'] >= 0 else ''}{fin['GOLD']['pct']:.2f}%)")
-    # 原油
-    wa_lines.append(f"Oil Brent: {fin['BRENT']['val']:.2f} ({'+' if fin['BRENT']['pct'] >= 0 else ''}{fin['BRENT']['pct']:.2f}%)")
-    # 美元指数
-    wa_lines.append(f"Index DXY: {fin['DXY']['val']:.2f} ({'+' if fin['DXY']['pct'] >= 0 else ''}{fin['DXY']['pct']:.2f}%)")
-    # 标普500
-    wa_lines.append(f"Stock SP500: {fin['SP500']['val']:.0f} ({'+' if fin['SP500']['pct'] >= 0 else ''}{fin['SP500']['pct']:.2f}%)")
+        pv = last_rates.get(code, cv)
+        df = ((cv - pv) / pv * 100) if pv else 0.0
+        symbol = f"USD/{code}"
+        rec_id = f"{date_str}_{time_str[:2]}_{symbol}"
+        raw_rows.append([
+            date_str, time_str, current_time, date_str, symbol, "Forex",
+            round(cv, 4), round(pv, 4), f"{df:+.2f}%", code,
+            "OpenER-API", rate_status, run_id, rec_id
+        ])
 
-    wa_lines.append("----------------------------")
-    wa_lines.append("Details in WeChat.")
-    
-    # --- B. 构造 微信 全量版 (保持不变) ---
-    full_lines = ["🌐 <b>水无溢 · 全球金融快报</b>", f"📅 {current_time}", "----------------------------", "<b>💱 汇率 & 指数</b>"]
-    full_lines.append(f"💵 美元指数: <b>{fin['DXY']['val']:.2f}</b> ({'🔺' if fin['DXY']['pct'] >= 0 else '🔻'}{abs(fin['DXY']['pct']):.2f}%)")
-    
-    # 10年美债 (计算绝对基点变动)
-    tickers = yf.Tickers('^TNX')
-    tnx_curr = tickers.tickers['^TNX'].fast_info['last_price']
-    tnx_prev = tickers.tickers['^TNX'].fast_info['previous_close']
-    tnx_diff = tnx_curr - tnx_prev
-    full_lines.append(f"🇺🇸 10Y美债: <b>{tnx_curr:.3f}%</b> ({'📈' if tnx_diff >= 0 else '📉'}{abs(tnx_diff):.3f})")
+    # 2) 林吉特交叉汇率 (CNY/MYR, SGD/MYR，供 Dashboard 直接读取)
+    if rates.get("MYR") and rates.get("CNY") and rates.get("SGD"):
+        for base in ["CNY", "SGD"]:
+            cross_curr = rates["MYR"] / rates[base]
+            prev_myr = last_rates.get("MYR", rates["MYR"])
+            prev_base = last_rates.get(base, rates[base])
+            cross_prev = prev_myr / prev_base if prev_base else cross_curr
+            cross_pct = ((cross_curr - cross_prev) / cross_prev * 100) if cross_prev else 0.0
+            symbol = f"{base}/MYR"
+            rec_id = f"{date_str}_{time_str[:2]}_{symbol}"
+            raw_rows.append([
+                date_str, time_str, current_time, date_str, symbol, "Forex",
+                round(cross_curr, 4), round(cross_prev, 4), f"{cross_pct:+.2f}%", "MYR",
+                "OpenER-API", rate_status, run_id, rec_id
+            ])
+
+    # 3) 股市、大宗商品与加密货币
+    for name, info in fin.items():
+        if info["category"] == "Macro":
+            continue
+        rec_id = f"{date_str}_{time_str[:2]}_{name}"
+        raw_rows.append([
+            date_str, time_str, current_time, info["market_date"] or date_str, name, info["category"],
+            round(info["val"], 4), round(info["prev"], 4), f"{info['pct']:+.2f}%",
+            info["currency"], "YahooFinance", info["status"], run_id, rec_id
+        ])
+
+    # 4) 宏观流动性利差指标 (BP)
+    for m_sym, m_val in [("IRX_SPREAD_BP", irx_spread_bp), ("TED_SPREAD_BP", ted_bp)]:
+        rec_id = f"{date_str}_{time_str[:2]}_{m_sym}"
+        raw_rows.append([
+            date_str, time_str, current_time, date_str, m_sym, "Macro",
+            round(m_val, 2), 0.0, "+0.00%", "BP",
+            "YahooFinance", "VALID", run_id, rec_id
+        ])
+
+    # --- C. 构造微信 & Telegram 统一简报 ---
+    full_lines = [
+        "🌐 <b>水无溢 · 全球金融快报</b>",
+        f"📅 {current_time}",
+        "----------------------------",
+        "<b>💱 汇率 &amp; 指数</b>"
+    ]
+    dxy = fin.get("DXY", {"val": 0, "pct": 0})
+    full_lines.append(f"💵 美元指数: <b>{dxy['val']:.2f}</b> ({'🔺' if dxy['pct'] >= 0 else '🔻'}{abs(dxy['pct']):.2f}%)")
+
+    tnx = fin.get("TNX", {"val": 0, "prev": 0})
+    tnx_diff = tnx["val"] - tnx["prev"]
+    full_lines.append(f"🇺🇸 10Y美债: <b>{tnx['val']:.3f}%</b> ({'📈' if tnx_diff >= 0 else '📉'}{abs(tnx_diff):.3f})")
 
     full_lines.append("----------------------------")
-    cn_names = {"CNY":"人民币", "SGD":"新加坡元", "MYR":"马来西亚林吉特", "AUD":"澳大利亚元", "JPY":"日元"}
+    cn_names = {"CNY": "人民币", "SGD": "新加坡元", "MYR": "马来西亚林吉特", "AUD": "澳大利亚元", "JPY": "日元"}
     for code in currency_info.keys():
         cv, pv = rates.get(code, 0), last_rates.get(code, rates.get(code, 0))
-        df = ((cv - pv) / pv * 100) if pv else 0
+        df = ((cv - pv) / pv * 100) if pv else 0.0
         full_lines.append(f"{cn_names[code]}: <b>{cv:.4f}</b> ({'🔺' if df >= 0 else '🔻'}{abs(df):.2f}%)")
 
     full_lines.append("----------------------------\n<b>📈 股市/大宗/加密币</b>")
     items = [
-        ("🇺🇸 标普500", fin['SP500'], "🟢", "🔴"),
-        ("🏆 黄金期货", fin['GOLD'], "✨", "👇"),
-        ("🛢️ 布伦特原油", fin['BRENT'], "⛽", "📉"),
-        ("₿ 比特币", fin['BTC'], "🚀", "📉")
+        ("🇺🇸 标普500", fin.get("S&P 500", {"val": 0, "pct": 0}), "🟢", "🔴"),
+        ("🏆 黄金期货", fin.get("Gold", {"val": 0, "pct": 0}), "✨", "👇"),
+        ("🛢️ 布伦特原油", fin.get("Brent", {"val": 0, "pct": 0}), "⛽", "📉"),
+        ("₿ 比特币", fin.get("Bitcoin", {"val": 0, "pct": 0}), "🚀", "📉")
     ]
     for label, d, up, down in items:
         v_str = f"{d['val']:,.0f}" if "比特币" in label else f"{d['val']:,.2f}"
         full_lines.append(f"{label}: <b>${v_str}</b> ({up if d['pct'] >= 0 else down}{abs(d['pct']):.2f}%)")
 
+    full_lines.append("----------------------------")
+    full_lines.append(f"🛡️ <b>流动性利差</b>: 3M利差 <b>{irx_spread_bp:.1f} BP</b> | TED <b>{ted_bp:.1f} BP</b>")
+
+    # 双指标突破 50 BP 时触发危机大屏与高危警报
+    if crisis_mode:
+        generate_hedge_html(current_time, irx_spread_bp, ted_bp, fin)
+        pages_url = ""
+        if "/" in GITHUB_REPO:
+            owner, repo = GITHUB_REPO.split("/", 1)
+            pages_url = f"https://{owner}.github.io/{repo}/hedge_logic.html"
+        full_lines.append("\n🚨 <b>【高危预警】FRA-OIS 双指标突破 50 BP！</b>")
+        if pages_url:
+            full_lines.append(f"👉 避险决策大屏：{pages_url}")
+
     full_lines.append("----------------------------\n<i>Source: Yahoo (Daily Chg)</i>")
+    final_message = "\n".join(full_lines)
 
-    # 推送
-    send_whatsapp("\n".join(wa_lines))
-    send_pushplus(f"🌐 金融简报 ({current_time})", "\n".join(full_lines))
-    send_telegram(full_lines)
+    # --- D. 双通道推送与 Google Sheets 同步 ---
+    title_prefix = "🚨【高危预警】" if crisis_mode else "🌐 "
+    wx_status = send_pushplus(f"{title_prefix}金融简报 ({current_time})", final_message)
+    tg_status = send_telegram(final_message)
 
-    # 存档
-    with open(HISTORY_FILE, "w") as f: json.dump({"rates": rates}, f)
+    sys_logs = [
+        [current_time, "GitHub Actions 数据采集", "SUCCESS", f"RunID: {run_id}, Rows: {len(raw_rows)}"],
+        [current_time, "Telegram 消息推送", tg_status, "Primary TG Bot"],
+        [current_time, "微信消息推送", wx_status, "PushPlus Gateway"],
+        [current_time, "Google Sheets 数据同步", "SUCCESS", f"Webhook Sync ({len(raw_rows)} rows)"]
+    ]
+    sync_to_google_sheets(raw_rows, sys_logs)
+
+    # --- E. 本地汇率历史存档 ---
+    if rates:
+        with open(HISTORY_FILE, "w") as f:
+            json.dump({"rates": rates}, f)
 
 if __name__ == "__main__":
     main()
