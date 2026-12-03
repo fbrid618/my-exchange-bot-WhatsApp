@@ -26,13 +26,12 @@ MARKET_ASSETS = [
     ("Bitcoin", "Crypto", "BTC-USD", "USD"),
 ]
 
-# 监控货币列表
 currency_info = {"CNY": "CNY", "SGD": "SGD", "MYR": "MYR", "AUD": "AUD", "JPY": "JPY"}
 
 # --- 2. 数据获取函数 ---
 
 def get_financial_data():
-    """批量获取标的当前价、昨日收盘价、涨跌幅及最新交易日"""
+    """批量获取标的原始全精度价格、昨日收盘价、小数涨跌幅及实际市场交易日"""
     symbols = [item[2] for item in MARKET_ASSETS]
     results = {}
     try:
@@ -42,7 +41,8 @@ def get_financial_data():
                 t = tickers.tickers[symbol]
                 current = float(t.fast_info["last_price"])
                 prev_close = float(t.fast_info["previous_close"])
-                change_pct = ((current - prev_close) / prev_close * 100) if prev_close else 0.0
+                # 底层存储为纯小数（如 0.0085 代表 +0.85%），保留完整精度
+                change_ratio = ((current - prev_close) / prev_close) if prev_close else 0.0
 
                 hist = t.history(period="2d")
                 mkt_date = hist.index[-1].strftime("%Y-%m-%d") if not hist.empty else ""
@@ -50,7 +50,8 @@ def get_financial_data():
                 results[name] = {
                     "val": current,
                     "prev": prev_close,
-                    "pct": change_pct,
+                    "ratio": change_ratio,
+                    "pct_display": change_ratio * 100,
                     "category": category,
                     "currency": currency,
                     "market_date": mkt_date,
@@ -58,7 +59,7 @@ def get_financial_data():
                 }
             except Exception:
                 results[name] = {
-                    "val": 0.0, "prev": 0.0, "pct": 0.0,
+                    "val": 0.0, "prev": 0.0, "ratio": 0.0, "pct_display": 0.0,
                     "category": category, "currency": currency,
                     "market_date": "", "status": "ERROR"
                 }
@@ -67,17 +68,21 @@ def get_financial_data():
     return results
 
 def get_rates():
-    """获取最新美元基准汇率"""
+    """获取最新美元基准汇率（保留原始完整浮点精度）"""
     url = "https://open.er-api.com/v6/latest/USD"
     try:
         data = requests.get(url, timeout=15).json()
-        return data.get("rates", {}), "VALID"
+        rates = data.get("rates", {})
+        # 提取 API 返回的 UTC 行情更新日期作为外汇 Market_Date
+        unix_ts = data.get("time_last_update_unix")
+        mkt_date = datetime.fromtimestamp(unix_ts, tz=timezone.utc).strftime("%Y-%m-%d") if unix_ts else ""
+        return rates, mkt_date, "VALID"
     except Exception as e:
         print(f"ER-API Fetch Error: {e}")
-        return {}, "ERROR"
+        return {}, "", "ERROR"
 
 def get_fred_latest(series_id):
-    """直接从美联储 FRED 官方公开 CSV 接口获取最新有效利率数值及前一日数值（无需 API Key）"""
+    """从美联储 FRED 官方公开 CSV 接口获取最新有效利率数值及前一日数值"""
     url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
     try:
         r = requests.get(url, timeout=20)
@@ -100,7 +105,6 @@ def get_fred_latest(series_id):
 # --- 3. 浅色科技风宏观对冲大屏生成 ---
 
 def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
-    """当 FRA-OIS 双指标突破 50 BP 时生成现代浅色科技风 hedge_logic.html"""
     gold_val = fin.get("Gold", {}).get("val", 0)
     brent_val = fin.get("Brent", {}).get("val", 0)
     tnx_val = fin.get("TNX", {}).get("val", 0)
@@ -115,91 +119,28 @@ def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
 <title>水无溢 · 宏观流动性危机与能源黄金对冲大屏</title>
 <style>
   :root {{
-    --bg-page: #f3f6fb;
-    --bg-card: #ffffff;
-    --text-main: #0f172a;
-    --text-sub: #475569;
-    --text-muted: #64748b;
-    --border-light: #e2e8f0;
-    --accent-red: #dc2626;
-    --accent-red-bg: #fef2f2;
-    --accent-blue: #2563eb;
+    --bg-page: #f3f6fb; --bg-card: #ffffff; --text-main: #0f172a;
+    --text-sub: #475569; --text-muted: #64748b; --border-light: #e2e8f0;
+    --accent-red: #dc2626; --accent-red-bg: #fef2f2; --accent-blue: #2563eb;
   }}
   * {{ box-sizing: border-box; }}
-  body {{
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-    background: var(--bg-page);
-    color: var(--text-main);
-    margin: 0;
-    padding: 24px 16px;
-    line-height: 1.6;
-  }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg-page); color: var(--text-main); margin: 0; padding: 24px 16px; line-height: 1.6; }}
   .container {{ max-width: 1000px; margin: 0 auto; }}
-  .banner {{
-    background: var(--bg-card);
-    border: 1px solid var(--border-light);
-    border-left: 6px solid var(--accent-red);
-    border-radius: 14px;
-    padding: 24px 28px;
-    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
-    margin-bottom: 24px;
-  }}
-  .status-pill {{
-    display: inline-flex;
-    align-items: center;
-    background: var(--accent-red-bg);
-    color: var(--accent-red);
-    border: 1px solid #fecaca;
-    font-weight: 700;
-    font-size: 13px;
-    padding: 4px 14px;
-    border-radius: 999px;
-  }}
-  h1 {{ margin: 12px 0 6px; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }}
+  .banner {{ background: var(--bg-card); border: 1px solid var(--border-light); border-left: 6px solid var(--accent-red); border-radius: 14px; padding: 24px 28px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04); margin-bottom: 24px; }}
+  .status-pill {{ display: inline-flex; align-items: center; background: var(--accent-red-bg); color: var(--accent-red); border: 1px solid #fecaca; font-weight: 700; font-size: 13px; padding: 4px 14px; border-radius: 999px; }}
+  h1 {{ margin: 12px 0 6px; font-size: 24px; font-weight: 800; }}
   .timestamp {{ color: var(--text-muted); font-size: 13px; }}
-  .metrics-grid {{
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 16px;
-    margin-bottom: 24px;
-  }}
-  .metric-card {{
-    background: var(--bg-card);
-    border: 1px solid var(--border-light);
-    border-radius: 14px;
-    padding: 20px;
-    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
-  }}
+  .metrics-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }}
+  .metric-card {{ background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 14px; padding: 20px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03); }}
   .metric-label {{ font-size: 13px; font-weight: 600; color: var(--text-muted); }}
   .metric-value {{ font-size: 30px; font-weight: 800; margin: 8px 0 6px; color: var(--accent-red); }}
   .metric-value.blue {{ color: var(--accent-blue); }}
   .metric-value.dark {{ color: var(--text-main); }}
   .metric-note {{ font-size: 12.5px; color: var(--text-sub); }}
-  .panel {{
-    background: var(--bg-card);
-    border: 1px solid var(--border-light);
-    border-radius: 14px;
-    padding: 24px 28px;
-    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
-    margin-bottom: 20px;
-  }}
-  .panel h2 {{
-    margin: 0 0 16px;
-    font-size: 18px;
-    font-weight: 700;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--border-light);
-  }}
+  .panel {{ background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 14px; padding: 24px 28px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03); margin-bottom: 20px; }}
+  .panel h2 {{ margin: 0 0 16px; font-size: 18px; font-weight: 700; padding-bottom: 12px; border-bottom: 1px solid var(--border-light); }}
   .step-list {{ list-style: none; padding: 0; margin: 0; }}
-  .step-list li {{
-    padding: 12px 16px;
-    background: #f8fafc;
-    border-radius: 10px;
-    border: 1px solid var(--border-light);
-    margin-bottom: 12px;
-    font-size: 14.5px;
-    color: var(--text-sub);
-  }}
+  .step-list li {{ padding: 12px 16px; background: #f8fafc; border-radius: 10px; border: 1px solid var(--border-light); margin-bottom: 12px; font-size: 14.5px; color: var(--text-sub); }}
   .step-list li strong {{ color: var(--text-main); }}
 </style>
 </head>
@@ -208,18 +149,17 @@ def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
   <div class="banner">
     <div class="status-pill">🚨 HIGH RISK ALERT · 离岸美元流动性双指标突破 50 BP</div>
     <h1>FRA-OIS 信用压力与跨资产对冲决策看板</h1>
-    <div class="timestamp">警报生成时间：{ts_str} (UTC+8) ｜ 数据源：FRED 美联储官方数据库 &amp; Yahoo Finance</div>
+    <div class="timestamp">警报生成时间：{ts_str} (Asia/Kuala_Lumpur) ｜ 数据源：FRED 美联储官方数据库 &amp; Yahoo Finance</div>
   </div>
-
   <div class="metrics-grid">
     <div class="metric-card">
       <div class="metric-label">3M 美债-联邦基金利差 (DTB3 - DFF)</div>
-      <div class="metric-value">{irx_spread_bp:.1f} BP</div>
+      <div class="metric-value">{irx_spread_bp:.2f} BP</div>
       <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>短端国债流动性溢价与避险抢筹信号</div>
     </div>
     <div class="metric-card">
       <div class="metric-label">SOFR-3M 美债利差 (SOFR - DTB3)</div>
-      <div class="metric-value">{ted_bp:.1f} BP</div>
+      <div class="metric-value">{ted_bp:.2f} BP</div>
       <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>回购市场融资紧缩与信用压力替代指标</div>
     </div>
     <div class="metric-card">
@@ -233,7 +173,6 @@ def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
       <div class="metric-note">10Y 美债收益率：{tnx_val:.3f}%<br>监控离岸美元回流强度</div>
     </div>
   </div>
-
   <div class="panel">
     <h2>🛡️ 极端流动性冲击下的“能源 vs 黄金”对冲执行纪律</h2>
     <ul class="step-list">
@@ -245,7 +184,6 @@ def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
 </div>
 </body>
 </html>"""
-
     with open("hedge_logic.html", "w", encoding="utf-8") as f:
         f.write(html_content)
 
@@ -253,64 +191,35 @@ def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
 
 def send_pushplus(title, message):
     if not PUSH_KEY:
-        print("PushPlus Error: PUSH_KEY 未配置")
         return "SKIPPED"
-    payload = {
-        "token": PUSH_KEY,
-        "title": title,
-        "content": message.replace("\n", "<br>"),
-        "template": "html"
-    }
+    payload = {"token": PUSH_KEY, "title": title, "content": message.replace("\n", "<br>"), "template": "html"}
     try:
         r = requests.post("http://www.pushplus.plus/send", json=payload, timeout=25)
-        print(f"PushPlus Status: {r.status_code}")
         return "SUCCESS" if r.status_code == 200 else f"HTTP_{r.status_code}"
     except Exception as e:
-        print(f"PushPlus Exception: {e}")
         return f"FAILED: {str(e)[:40]}"
 
 def send_telegram(message):
     if not TG_TOKEN or not TG_CHAT_ID:
-        print("Telegram Error: 环境变量 TG_TOKEN 或 TG_CHAT_ID 未配置")
         return "SKIPPED"
-
     if isinstance(message, list):
         message = "\n".join(str(line) for line in message)
-
     url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": TG_CHAT_ID,
-        "text": message,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True
-    }
+    payload = {"chat_id": TG_CHAT_ID, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}
     try:
         r = requests.post(url, json=payload, timeout=20)
-        print(f"Telegram Status: {r.status_code}")
-        if r.status_code != 200:
-            print(f"Telegram Response: {r.text}")
-            return f"HTTP_{r.status_code}"
-        return "SUCCESS"
+        return "SUCCESS" if r.status_code == 200 else f"HTTP_{r.status_code}"
     except Exception as e:
-        print(f"Telegram Exception: {e}")
         return f"FAILED: {str(e)[:40]}"
 
 def sync_to_google_sheets(raw_rows, sys_logs):
-    """通过 GAS Webhook 零密钥幂等写入 Raw_Data 与 System_Log"""
     if not GSHEET_WEBHOOK_URL or not GSHEET_WEBHOOK_SECRET:
-        print("Sheets Sync Skipped: GSHEET_WEBHOOK_URL 或 GSHEET_WEBHOOK_SECRET 未配置")
         return "SKIPPED"
-
-    payload = {
-        "secret": GSHEET_WEBHOOK_SECRET,
-        "raw_rows": raw_rows,
-        "sys_logs": sys_logs
-    }
+    payload = {"secret": GSHEET_WEBHOOK_SECRET, "raw_rows": raw_rows, "sys_logs": sys_logs}
     try:
         r = requests.post(GSHEET_WEBHOOK_URL, json=payload, timeout=30)
         print(f"GAS Webhook Status: {r.status_code} | Response: {r.text[:150]}")
-        res = r.json()
-        return res.get("status", "UNKNOWN")
+        return r.json().get("status", "UNKNOWN")
     except Exception as e:
         print(f"GAS Webhook Exception: {e}")
         return f"FAILED: {str(e)[:40]}"
@@ -318,14 +227,25 @@ def sync_to_google_sheets(raw_rows, sys_logs):
 # --- 5. 主程序 ---
 
 def main():
-    beijing_tz = timezone(timedelta(hours=8))
-    now_dt = datetime.now(beijing_tz)
+    myt_tz = timezone(timedelta(hours=8))
+    now_dt = datetime.now(myt_tz)
     date_str = now_dt.strftime("%Y-%m-%d")
     time_str = now_dt.strftime("%H:%M")
     current_time = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-    run_id = os.getenv("GITHUB_RUN_ID", now_dt.strftime("LOCAL_%Y%m%d%H%M"))
 
-    rates, rate_status = get_rates()
+    # 计划采集时间桶（定时任务锁定为 0930 防止 GitHub 延迟导致去重失效；手动触发则取当前 YYYYMMDD_HHMM）
+    event_name = os.getenv("GITHUB_EVENT_NAME", "")
+    if event_name == "schedule":
+        sched_bucket = f"{now_dt.strftime('%Y%m%d')}_0930"
+    else:
+        sched_bucket = now_dt.strftime("%Y%m%d_%H%M")
+
+    # 规范 Run_ID: GITHUB_RUN_ID + GITHUB_RUN_ATTEMPT
+    gh_run_id = os.getenv("GITHUB_RUN_ID")
+    gh_attempt = os.getenv("GITHUB_RUN_ATTEMPT", "1")
+    run_id = f"{gh_run_id}_{gh_attempt}" if gh_run_id else now_dt.strftime("LOCAL_%Y%m%d%H%M_1")
+
+    rates, fx_mkt_date, rate_status = get_rates()
     fin = get_financial_data()
 
     last_rates = {}
@@ -337,73 +257,74 @@ def main():
             pass
 
     # --- A. 从美联储 FRED 官方接口直抓真实利率计算双指标 (BP) ---
-    dtb3_curr, dtb3_prev, dtb3_date, dtb3_st = get_fred_latest("DTB3")   # 3M 美国国库券利率 (%)
-    dff_curr, dff_prev, dff_date, dff_st = get_fred_latest("DFF")         # 有效联邦基金利率 (%)
-    sofr_curr, sofr_prev, sofr_date, sofr_st = get_fred_latest("SOFR")    # 担保隔夜融资利率 (%)
+    dtb3_curr, dtb3_prev, dtb3_date, dtb3_st = get_fred_latest("DTB3")
+    dff_curr, dff_prev, dff_date, dff_st = get_fred_latest("DFF")
+    sofr_curr, sofr_prev, sofr_date, sofr_st = get_fred_latest("SOFR")
 
-    irx_spread_bp = round(abs(dtb3_curr - dff_curr) * 100, 2) if (dtb3_curr and dff_curr) else 0.0
-    irx_prev_bp = round(abs(dtb3_prev - dff_prev) * 100, 2) if (dtb3_prev and dff_prev) else irx_spread_bp
-    irx_pct = ((irx_spread_bp - irx_prev_bp) / irx_prev_bp * 100) if irx_prev_bp else 0.0
+    irx_spread_bp = abs(dtb3_curr - dff_curr) * 100 if (dtb3_curr and dff_curr) else 0.0
+    irx_prev_bp = abs(dtb3_prev - dff_prev) * 100 if (dtb3_prev and dff_prev) else irx_spread_bp
+    irx_ratio = ((irx_spread_bp - irx_prev_bp) / irx_prev_bp) if irx_prev_bp else 0.0
 
-    ted_bp = round(abs(sofr_curr - dtb3_curr) * 100, 2) if (sofr_curr and dtb3_curr) else 0.0
-    ted_prev_bp = round(abs(sofr_prev - dtb3_prev) * 100, 2) if (sofr_prev and dtb3_prev) else ted_bp
-    ted_pct = ((ted_bp - ted_prev_bp) / ted_prev_bp * 100) if ted_prev_bp else 0.0
+    ted_bp = abs(sofr_curr - dtb3_curr) * 100 if (sofr_curr and dtb3_curr) else 0.0
+    ted_prev_bp = abs(sofr_prev - dtb3_prev) * 100 if (sofr_prev and dtb3_prev) else ted_bp
+    ted_ratio = ((ted_bp - ted_prev_bp) / ted_prev_bp) if ted_prev_bp else 0.0
 
     macro_status = "VALID" if (dtb3_st == "VALID" and dff_st == "VALID" and sofr_st == "VALID") else "PARTIAL"
     macro_mkt_date = dtb3_date or sofr_date or date_str
     crisis_mode = (irx_spread_bp > 50.0) and (ted_bp > 50.0)
 
-    # --- B. 组装写入 Google Sheets Raw_Data 的 14 列长表数据 ---
+    # --- B. 组装写入 Google Sheets Raw_Data 的 14 列长表数据（全精度数值 + 纯小数比例） ---
     raw_rows = []
+    fx_date = fx_mkt_date or date_str
 
-    # 1) 美元基准汇率 (USD/CNY, USD/SGD, USD/MYR, USD/AUD, USD/JPY)
+    # 1) 美元基准汇率 (保留完整浮点精度，Change_Pct 写入纯小数)
     for code in currency_info.keys():
-        cv = rates.get(code, 0)
-        pv = last_rates.get(code, cv)
-        df = ((cv - pv) / pv * 100) if pv else 0.0
+        cv = float(rates.get(code, 0))
+        pv = float(last_rates.get(code, cv))
+        ratio = ((cv - pv) / pv) if pv else 0.0
         symbol = f"USD/{code}"
-        rec_id = f"{date_str}_{time_str[:2]}_{symbol}"
+        rec_id = f"{sched_bucket}_{symbol}"
         raw_rows.append([
-            date_str, time_str, current_time, date_str, symbol, "Forex",
-            round(cv, 4), round(pv, 4), f"{df:+.2f}%", code,
+            date_str, time_str, current_time, fx_date, symbol, "Forex",
+            cv, pv, ratio, code,
             "OpenER-API", rate_status, run_id, rec_id
         ])
 
     # 2) 林吉特交叉汇率 (CNY/MYR, SGD/MYR)
     if rates.get("MYR") and rates.get("CNY") and rates.get("SGD"):
         for base in ["CNY", "SGD"]:
-            cross_curr = rates["MYR"] / rates[base]
-            prev_myr = last_rates.get("MYR", rates["MYR"])
-            prev_base = last_rates.get(base, rates[base])
-            cross_prev = prev_myr / prev_base if prev_base else cross_curr
-            cross_pct = ((cross_curr - cross_prev) / cross_prev * 100) if cross_prev else 0.0
+            cross_curr = float(rates["MYR"]) / float(rates[base])
+            prev_myr = float(last_rates.get("MYR", rates["MYR"]))
+            prev_base = float(last_rates.get(base, rates[base]))
+            cross_prev = (prev_myr / prev_base) if prev_base else cross_curr
+            cross_ratio = ((cross_curr - cross_prev) / cross_prev) if cross_prev else 0.0
             symbol = f"{base}/MYR"
-            rec_id = f"{date_str}_{time_str[:2]}_{symbol}"
+            rec_id = f"{sched_bucket}_{symbol}"
             raw_rows.append([
-                date_str, time_str, current_time, date_str, symbol, "Forex",
-                round(cross_curr, 4), round(cross_prev, 4), f"{cross_pct:+.2f}%", "MYR",
+                date_str, time_str, current_time, fx_date, symbol, "Forex",
+                cross_curr, cross_prev, cross_ratio, "MYR",
                 "OpenER-API", rate_status, run_id, rec_id
             ])
 
     # 3) 股市、大宗商品与加密货币
     for name, info in fin.items():
-        rec_id = f"{date_str}_{time_str[:2]}_{name}"
+        rec_id = f"{sched_bucket}_{name}"
         raw_rows.append([
             date_str, time_str, current_time, info["market_date"] or date_str, name, info["category"],
-            round(info["val"], 4), round(info["prev"], 4), f"{info['pct']:+.2f}%",
+            info["val"], info["prev"], info["ratio"],
             info["currency"], "YahooFinance", info["status"], run_id, rec_id
         ])
 
     # 4) 美联储 FRED 宏观流动性双利差指标 (BP)
     macro_rows = [
-        ("IRX_SPREAD_BP", irx_spread_bp, irx_prev_bp, irx_pct),
-        ("TED_SPREAD_BP", ted_bp, ted_prev_bp, ted_pct),
+        ("IRX_SPREAD_BP", irx_spread_bp, irx_prev_bp, irx_ratio),
+        ("TED_SPREAD_BP", ted_bp, ted_prev_bp, ted_ratio),
     ]
-    for m_sym, m_val, m_prev, m_pct in macro_rows:
-        rec_id = f"{date_str}_{time_str[:2]}_{m_sym}"
+    for m_sym, m_val, m_prev, m_ratio in macro_rows:
+        rec_id = f"{sched_bucket}_{m_sym}"
         raw_rows.append([
             date_str, time_str, current_time, macro_mkt_date, m_sym, "Macro",
-            m_val, m_prev, f"{m_pct:+.2f}%", "BP",
+            m_val, m_prev, m_ratio, "BP",
             "FRED", macro_status, run_id, rec_id
         ])
 
@@ -414,8 +335,8 @@ def main():
         "----------------------------",
         "<b>💱 汇率 &amp; 指数</b>"
     ]
-    dxy = fin.get("DXY", {"val": 0, "pct": 0})
-    full_lines.append(f"💵 美元指数: <b>{dxy['val']:.2f}</b> ({'🔺' if dxy['pct'] >= 0 else '🔻'}{abs(dxy['pct']):.2f}%)")
+    dxy = fin.get("DXY", {"val": 0, "pct_display": 0})
+    full_lines.append(f"💵 美元指数: <b>{dxy['val']:.2f}</b> ({'🔺' if dxy['pct_display'] >= 0 else '🔻'}{abs(dxy['pct_display']):.2f}%)")
 
     tnx = fin.get("TNX", {"val": 0, "prev": 0})
     tnx_diff = tnx["val"] - tnx["prev"]
@@ -430,19 +351,18 @@ def main():
 
     full_lines.append("----------------------------\n<b>📈 股市/大宗/加密币</b>")
     items = [
-        ("🇺🇸 标普500", fin.get("S&P 500", {"val": 0, "pct": 0}), "🟢", "🔴"),
-        ("🏆 黄金期货", fin.get("Gold", {"val": 0, "pct": 0}), "✨", "👇"),
-        ("🛢️ 布伦特原油", fin.get("Brent", {"val": 0, "pct": 0}), "⛽", "📉"),
-        ("₿ 比特币", fin.get("Bitcoin", {"val": 0, "pct": 0}), "🚀", "📉")
+        ("🇺🇸 标普500", fin.get("S&P 500", {"val": 0, "pct_display": 0}), "🟢", "🔴"),
+        ("🏆 黄金期货", fin.get("Gold", {"val": 0, "pct_display": 0}), "✨", "👇"),
+        ("🛢️ 布伦特原油", fin.get("Brent", {"val": 0, "pct_display": 0}), "⛽", "📉"),
+        ("₿ 比特币", fin.get("Bitcoin", {"val": 0, "pct_display": 0}), "🚀", "📉")
     ]
     for label, d, up, down in items:
         v_str = f"{d['val']:,.0f}" if "比特币" in label else f"{d['val']:,.2f}"
-        full_lines.append(f"{label}: <b>${v_str}</b> ({up if d['pct'] >= 0 else down}{abs(d['pct']):.2f}%)")
+        full_lines.append(f"{label}: <b>${v_str}</b> ({up if d['pct_display'] >= 0 else down}{abs(d['pct_display']):.2f}%)")
 
     full_lines.append("----------------------------")
     full_lines.append(f"🛡️ <b>流动性利差 (FRED)</b>: 3M利差 <b>{irx_spread_bp:.1f} BP</b> | SOFR利差 <b>{ted_bp:.1f} BP</b>")
 
-    # 双指标突破 50 BP 时触发危机大屏与高危警报
     if crisis_mode:
         generate_hedge_html(current_time, irx_spread_bp, ted_bp, fin)
         pages_url = ""
@@ -469,7 +389,6 @@ def main():
     ]
     sync_to_google_sheets(raw_rows, sys_logs)
 
-    # --- E. 本地汇率历史存档 ---
     if rates:
         with open(HISTORY_FILE, "w") as f:
             json.dump({"rates": rates}, f)
