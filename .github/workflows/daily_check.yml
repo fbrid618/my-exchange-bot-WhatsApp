@@ -2,18 +2,18 @@ name: Daily Exchange Rate Bot
 
 on:
   schedule:
-    # 稍微提前到 09:30 (UTC 01:30) 触发
-    # 这样即使 GitHub 延迟 15 分钟，你也能在 09:45-09:55 之间收到消息
+    # 稍微提前到北京时间/吉隆坡时间 09:30 (UTC 01:30) 触发
+    # 这样即使 GitHub 延迟 15 分钟，也能在 09:45-09:55 之间收到消息
     - cron: '30 1 * * *'
   workflow_dispatch:
-  
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    # 重要：赋予 Actions 写入权限，否则无法保存对比数据，明天就看不到涨跌幅
+    # 重要：赋予 Actions 写入权限，否则无法保存对比数据与危机大屏网页
     permissions:
       contents: write
-      
+
     steps:
       - name: 1. 拉取仓库代码
         # 升级到 v5 以适配 Node.js 24，消除警告
@@ -27,14 +27,12 @@ jobs:
 
       - name: 3. 安装依赖库
         run: |
-            python -m pip install --upgrade pip
-            pip install requests yfinance
+          python -m pip install --upgrade pip
+          pip install requests yfinance
 
-      - name: 4. 执行双重推送脚本
+      - name: 4. 执行双重推送与数据同步脚本
         # 这里的名字必须和你在 GitHub Secrets 里设置的一模一样
         env:
-          CALLMEBOT_KEY: ${{ secrets.CALLMEBOT_KEY }}
-          PHONE_NUMBER: ${{ secrets.PHONE_NUMBER }}
           PUSH_KEY: ${{ secrets.PUSH_KEY }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
@@ -42,12 +40,11 @@ jobs:
           GSHEET_WEBHOOK_SECRET: ${{ secrets.GSHEET_WEBHOOK_SECRET }}
         run: python main.py
 
-      - name: 5. 自动提交并保存今日汇率文件
-        # 这一步会将生成的 rates_db.json 提交回你的仓库，实现“昨天 vs 今天”的对比
+      - name: 5. 自动提交并保存历史数据与看板网页
+        # 将生成的 rates_db.json（以及触发预警时生成的 hedge_logic.html）提交回仓库
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           git add rates_db.json
-          # 如果文件没有变化，commit 会报错，所以加上 || echo 忽略错误
-          git commit -m "Update exchange rate history [skip ci]" || echo "No changes to commit"
-          git push
+          [ -f hedge_logic.html ] && git add hedge_logic.html
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update exchange rate history and dashboard [skip ci]" && git push)
