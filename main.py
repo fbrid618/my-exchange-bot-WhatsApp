@@ -24,9 +24,6 @@ MARKET_ASSETS = [
     ("Silver", "Commodity", "SI=F", "USD"),
     ("Brent", "Commodity", "BZ=F", "USD"),
     ("Bitcoin", "Crypto", "BTC-USD", "USD"),
-    ("IRX", "Macro", "^IRX", "%"),
-    ("FEDFUNDS", "Macro", "^FEDFUNDS", "%"),
-    ("TED", "Macro", "^TED", "%"),
 ]
 
 # 监控货币列表
@@ -78,6 +75,27 @@ def get_rates():
     except Exception as e:
         print(f"ER-API Fetch Error: {e}")
         return {}, "ERROR"
+
+def get_fred_latest(series_id):
+    """直接从美联储 FRED 官方公开 CSV 接口获取最新有效利率数值及前一日数值（无需 API Key）"""
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+    try:
+        r = requests.get(url, timeout=20)
+        lines = [line.strip() for line in r.text.strip().splitlines() if line.strip()]
+        valid_points = []
+        for line in reversed(lines[1:]):
+            parts = line.split(",")
+            if len(parts) == 2 and parts[1] != ".":
+                valid_points.append((float(parts[1]), parts[0]))
+                if len(valid_points) == 2:
+                    break
+        if valid_points:
+            curr_val, obs_date = valid_points[0]
+            prev_val = valid_points[1][0] if len(valid_points) > 1 else curr_val
+            return curr_val, prev_val, obs_date, "VALID"
+    except Exception as e:
+        print(f"FRED Fetch Error ({series_id}): {e}")
+    return 0.0, 0.0, "", "ERROR"
 
 # --- 3. 浅色科技风宏观对冲大屏生成 ---
 
@@ -190,19 +208,19 @@ def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
   <div class="banner">
     <div class="status-pill">🚨 HIGH RISK ALERT · 离岸美元流动性双指标突破 50 BP</div>
     <h1>FRA-OIS 信用压力与跨资产对冲决策看板</h1>
-    <div class="timestamp">警报生成时间：{ts_str} (UTC+8) ｜ 数据源：Yahoo Finance &amp; Open ER-API</div>
+    <div class="timestamp">警报生成时间：{ts_str} (UTC+8) ｜ 数据源：FRED 美联储官方数据库 &amp; Yahoo Finance</div>
   </div>
 
   <div class="metrics-grid">
     <div class="metric-card">
-      <div class="metric-label">3M 美债利差 (^IRX - ^FEDFUNDS)</div>
+      <div class="metric-label">3M 美债-联邦基金利差 (DTB3 - DFF)</div>
       <div class="metric-value">{irx_spread_bp:.1f} BP</div>
       <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>短端国债流动性溢价与避险抢筹信号</div>
     </div>
     <div class="metric-card">
-      <div class="metric-label">泰德利差 (TED Spread)</div>
+      <div class="metric-label">SOFR-3M 美债利差 (SOFR - DTB3)</div>
       <div class="metric-value">{ted_bp:.1f} BP</div>
-      <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>银行间同业拆借信用违约与融资紧缩</div>
+      <div class="metric-note">警戒阈值：50.0 BP（已突破）<br>回购市场融资紧缩与信用压力替代指标</div>
     </div>
     <div class="metric-card">
       <div class="metric-label">金油比 (Gold / Brent)</div>
@@ -318,12 +336,21 @@ def main():
         except Exception:
             pass
 
-    # --- A. 计算 FRA-OIS 宏观流动性双指标 (BP) ---
-    irx_val = fin.get("IRX", {}).get("val", 0)
-    ff_val = fin.get("FEDFUNDS", {}).get("val", 0)
-    ted_val = fin.get("TED", {}).get("val", 0)
-    irx_spread_bp = abs(irx_val - ff_val) * 100 if (irx_val and ff_val) else 0.0
-    ted_bp = ted_val * 100 if ted_val else 0.0
+    # --- A. 从美联储 FRED 官方接口直抓真实利率计算双指标 (BP) ---
+    dtb3_curr, dtb3_prev, dtb3_date, dtb3_st = get_fred_latest("DTB3")   # 3M 美国国库券利率 (%)
+    dff_curr, dff_prev, dff_date, dff_st = get_fred_latest("DFF")         # 有效联邦基金利率 (%)
+    sofr_curr, sofr_prev, sofr_date, sofr_st = get_fred_latest("SOFR")    # 担保隔夜融资利率 (%)
+
+    irx_spread_bp = round(abs(dtb3_curr - dff_curr) * 100, 2) if (dtb3_curr and dff_curr) else 0.0
+    irx_prev_bp = round(abs(dtb3_prev - dff_prev) * 100, 2) if (dtb3_prev and dff_prev) else irx_spread_bp
+    irx_pct = ((irx_spread_bp - irx_prev_bp) / irx_prev_bp * 100) if irx_prev_bp else 0.0
+
+    ted_bp = round(abs(sofr_curr - dtb3_curr) * 100, 2) if (sofr_curr and dtb3_curr) else 0.0
+    ted_prev_bp = round(abs(sofr_prev - dtb3_prev) * 100, 2) if (sofr_prev and dtb3_prev) else ted_bp
+    ted_pct = ((ted_bp - ted_prev_bp) / ted_prev_bp * 100) if ted_prev_bp else 0.0
+
+    macro_status = "VALID" if (dtb3_st == "VALID" and dff_st == "VALID" and sofr_st == "VALID") else "PARTIAL"
+    macro_mkt_date = dtb3_date or sofr_date or date_str
     crisis_mode = (irx_spread_bp > 50.0) and (ted_bp > 50.0)
 
     # --- B. 组装写入 Google Sheets Raw_Data 的 14 列长表数据 ---
@@ -342,7 +369,7 @@ def main():
             "OpenER-API", rate_status, run_id, rec_id
         ])
 
-    # 2) 林吉特交叉汇率 (CNY/MYR, SGD/MYR，供 Dashboard 直接读取)
+    # 2) 林吉特交叉汇率 (CNY/MYR, SGD/MYR)
     if rates.get("MYR") and rates.get("CNY") and rates.get("SGD"):
         for base in ["CNY", "SGD"]:
             cross_curr = rates["MYR"] / rates[base]
@@ -360,8 +387,6 @@ def main():
 
     # 3) 股市、大宗商品与加密货币
     for name, info in fin.items():
-        if info["category"] == "Macro":
-            continue
         rec_id = f"{date_str}_{time_str[:2]}_{name}"
         raw_rows.append([
             date_str, time_str, current_time, info["market_date"] or date_str, name, info["category"],
@@ -369,13 +394,17 @@ def main():
             info["currency"], "YahooFinance", info["status"], run_id, rec_id
         ])
 
-    # 4) 宏观流动性利差指标 (BP)
-    for m_sym, m_val in [("IRX_SPREAD_BP", irx_spread_bp), ("TED_SPREAD_BP", ted_bp)]:
+    # 4) 美联储 FRED 宏观流动性双利差指标 (BP)
+    macro_rows = [
+        ("IRX_SPREAD_BP", irx_spread_bp, irx_prev_bp, irx_pct),
+        ("TED_SPREAD_BP", ted_bp, ted_prev_bp, ted_pct),
+    ]
+    for m_sym, m_val, m_prev, m_pct in macro_rows:
         rec_id = f"{date_str}_{time_str[:2]}_{m_sym}"
         raw_rows.append([
-            date_str, time_str, current_time, date_str, m_sym, "Macro",
-            round(m_val, 2), 0.0, "+0.00%", "BP",
-            "YahooFinance", "VALID", run_id, rec_id
+            date_str, time_str, current_time, macro_mkt_date, m_sym, "Macro",
+            m_val, m_prev, f"{m_pct:+.2f}%", "BP",
+            "FRED", macro_status, run_id, rec_id
         ])
 
     # --- C. 构造微信 & Telegram 统一简报 ---
@@ -411,7 +440,7 @@ def main():
         full_lines.append(f"{label}: <b>${v_str}</b> ({up if d['pct'] >= 0 else down}{abs(d['pct']):.2f}%)")
 
     full_lines.append("----------------------------")
-    full_lines.append(f"🛡️ <b>流动性利差</b>: 3M利差 <b>{irx_spread_bp:.1f} BP</b> | TED <b>{ted_bp:.1f} BP</b>")
+    full_lines.append(f"🛡️ <b>流动性利差 (FRED)</b>: 3M利差 <b>{irx_spread_bp:.1f} BP</b> | SOFR利差 <b>{ted_bp:.1f} BP</b>")
 
     # 双指标突破 50 BP 时触发危机大屏与高危警报
     if crisis_mode:
@@ -420,11 +449,11 @@ def main():
         if "/" in GITHUB_REPO:
             owner, repo = GITHUB_REPO.split("/", 1)
             pages_url = f"https://{owner}.github.io/{repo}/hedge_logic.html"
-        full_lines.append("\n🚨 <b>【高危预警】FRA-OIS 双指标突破 50 BP！</b>")
+        full_lines.append("\n🚨 <b>【高危预警】宏观流动性双指标突破 50 BP！</b>")
         if pages_url:
             full_lines.append(f"👉 避险决策大屏：{pages_url}")
 
-    full_lines.append("----------------------------\n<i>Source: Yahoo (Daily Chg)</i>")
+    full_lines.append("----------------------------\n<i>Source: Yahoo, OpenER &amp; FRED</i>")
     final_message = "\n".join(full_lines)
 
     # --- D. 双通道推送与 Google Sheets 同步 ---
