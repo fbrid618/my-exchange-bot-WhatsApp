@@ -324,7 +324,8 @@ def main():
     ted_val = fin.get("TED", {}).get("val", 0)
     irx_spread_bp = abs(irx_val - ff_val) * 100 if (irx_val and ff_val) else 0.0
     ted_bp = ted_val * 100 if ted_val else 0.0
-    crisis_mode = (irx_spread_bp > 50.0) and (ted_bp > 50.0)
+    # crisis_mode = (irx_spread_bp > 50.0) and (ted_bp > 50.0)
+    crisis_mode = True
 
     # --- B. 组装写入 Google Sheets Raw_Data 的 14 列长表数据 ---
     raw_rows = []
