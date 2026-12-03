@@ -38,6 +38,8 @@ jobs:
           PUSH_KEY: ${{ secrets.PUSH_KEY }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GSHEET_WEBHOOK_URL: ${{ secrets.GSHEET_WEBHOOK_URL }}
+          GSHEET_WEBHOOK_SECRET: ${{ secrets.GSHEET_WEBHOOK_SECRET }}
         run: python main.py
 
       - name: 5. 自动提交并保存今日汇率文件
