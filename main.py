@@ -32,6 +32,13 @@ MARKET_ASSETS = [
 # 监控货币列表
 currency_info = {"CNY": "CNY", "SGD": "SGD", "MYR": "MYR", "AUD": "AUD", "JPY": "JPY"}
 
+# 统一涨跌图标：上涨红色向上箭头，下跌绿色向下箭头
+UP_ICON = "🔴▲"
+DOWN_ICON = "🟢▼"
+
+def get_trend_icon(val):
+    return UP_ICON if val >= 0 else DOWN_ICON
+
 # --- 2. 数据获取函数 ---
 
 def get_financial_data():
@@ -236,7 +243,7 @@ def main():
     time_str = now_dt.strftime("%H:%M")
     current_time = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
-    # 计划采集时间桶（定时任务锁定为 0930 防止 GitHub 延迟导致去重失效；手动触发取当前 YYYYMMDD_HHMM）
+    # 计划采集时间桶
     event_name = os.getenv("GITHUB_EVENT_NAME", "")
     if event_name == "schedule":
         sched_bucket = f"{now_dt.strftime('%Y%m%d')}_0930"
@@ -265,142 +272,4 @@ def main():
     sofr_curr, sofr_prev, sofr_date, sofr_st = get_fred_latest("SOFR")
 
     irx_spread_bp = abs(dtb3_curr - dff_curr) * 100 if (dtb3_curr and dff_curr) else 0.0
-    irx_prev_bp = abs(dtb3_prev - dff_prev) * 100 if (dtb3_prev and dff_prev) else irx_spread_bp
-    irx_ratio = ((irx_spread_bp - irx_prev_bp) / irx_prev_bp) if irx_prev_bp else 0.0
-
-    ted_bp = abs(sofr_curr - dtb3_curr) * 100 if (sofr_curr and dtb3_curr) else 0.0
-    ted_prev_bp = abs(sofr_prev - dtb3_prev) * 100 if (sofr_prev and dtb3_prev) else ted_bp
-    ted_ratio = ((ted_bp - ted_prev_bp) / ted_prev_bp) if ted_prev_bp else 0.0
-
-    macro_status = "VALID" if (dtb3_st == "VALID" and dff_st == "VALID" and sofr_st == "VALID") else "PARTIAL"
-    macro_mkt_date = dtb3_date or sofr_date or date_str
-    crisis_mode = (irx_spread_bp > 50.0) and (ted_bp > 50.0)
-
-    # --- B. 组装写入 Google Sheets Raw_Data 的 14 列长表数据（全精度数值 + 纯小数比例） ---
-    raw_rows = []
-    fx_date = fx_mkt_date or date_str
-
-    # 1) 美元基准汇率 (USD/CNY, USD/SGD, USD/MYR, USD/AUD, USD/JPY)
-    for code in currency_info.keys():
-        cv = float(rates.get(code, 0))
-        pv = float(last_rates.get(code, cv))
-        ratio = ((cv - pv) / pv) if pv else 0.0
-        symbol = f"USD/{code}"
-        rec_id = f"{sched_bucket}_{symbol}"
-        raw_rows.append([
-            date_str, time_str, current_time, fx_date, symbol, "Forex",
-            cv, pv, ratio, code,
-            "OpenER-API", rate_status, run_id, rec_id
-        ])
-
-    # 2) 林吉特交叉汇率 (CNY/MYR, SGD/MYR)
-    if rates.get("MYR") and rates.get("CNY") and rates.get("SGD"):
-        for base in ["CNY", "SGD"]:
-            cross_curr = float(rates["MYR"]) / float(rates[base])
-            prev_myr = float(last_rates.get("MYR", rates["MYR"]))
-            prev_base = float(last_rates.get(base, rates[base]))
-            cross_prev = (prev_myr / prev_base) if prev_base else cross_curr
-            cross_ratio = ((cross_curr - cross_prev) / cross_prev) if cross_prev else 0.0
-            symbol = f"{base}/MYR"
-            rec_id = f"{sched_bucket}_{symbol}"
-            raw_rows.append([
-                date_str, time_str, current_time, fx_date, symbol, "Forex",
-                cross_curr, cross_prev, cross_ratio, "MYR",
-                "OpenER-API", rate_status, run_id, rec_id
-            ])
-
-    # 3) 股市指数、大宗商品与加密货币 (共 12 项)
-    for name, info in fin.items():
-        rec_id = f"{sched_bucket}_{name}"
-        raw_rows.append([
-            date_str, time_str, current_time, info["market_date"] or date_str, name, info["category"],
-            info["val"], info["prev"], info["ratio"],
-            info["currency"], "YahooFinance", info["status"], run_id, rec_id
-        ])
-
-    # 4) 美联储 FRED 宏观流动性双利差指标 (BP)
-    macro_rows = [
-        ("IRX_SPREAD_BP", irx_spread_bp, irx_prev_bp, irx_ratio),
-        ("TED_SPREAD_BP", ted_bp, ted_prev_bp, ted_ratio),
-    ]
-    for m_sym, m_val, m_prev, m_ratio in macro_rows:
-        rec_id = f"{sched_bucket}_{m_sym}"
-        raw_rows.append([
-            date_str, time_str, current_time, macro_mkt_date, m_sym, "Macro",
-            m_val, m_prev, m_ratio, "BP",
-            "FRED", macro_status, run_id, rec_id
-        ])
-
-    # --- C. 构造微信 & Telegram 统一简报 ---
-    full_lines = [
-        "🌐 <b>水无溢 · 全球金融快报</b>",
-        f"📅 {current_time}",
-        "----------------------------",
-        "<b>💱 汇率 &amp; 指数</b>"
-    ]
-    dxy = fin.get("DXY", {"val": 0, "pct_display": 0})
-    full_lines.append(f"💵 美元指数: <b>{dxy['val']:.2f}</b> ({'🔺' if dxy['pct_display'] >= 0 else '🔻'}{abs(dxy['pct_display']):.2f}%)")
-
-    tnx = fin.get("TNX", {"val": 0, "prev": 0})
-    tnx_diff = tnx["val"] - tnx["prev"]
-    full_lines.append(f"🇺🇸 10Y美债: <b>{tnx['val']:.3f}%</b> ({'📈' if tnx_diff >= 0 else '📉'}{abs(tnx_diff):.3f})")
-
-    full_lines.append("----------------------------")
-    cn_names = {"CNY": "人民币", "SGD": "新加坡元", "MYR": "马来西亚林吉特", "AUD": "澳大利亚元", "JPY": "日元"}
-    for code in currency_info.keys():
-        cv, pv = rates.get(code, 0), last_rates.get(code, rates.get(code, 0))
-        df = ((cv - pv) / pv * 100) if pv else 0.0
-        full_lines.append(f"{cn_names[code]}: <b>{cv:.4f}</b> ({'🔺' if df >= 0 else '🔻'}{abs(df):.2f}%)")
-
-    full_lines.append("----------------------------\n<b>📈 股市/大宗/加密币</b>")
-    items = [
-        ("🇺🇸 标普500", fin.get("S&P 500", {"val": 0, "pct_display": 0}), "🟢", "🔴"),
-        ("💻 纳斯达克", fin.get("NASDAQ", {"val": 0, "pct_display": 0}), "🟢", "🔴"),
-        ("🏆 黄金期货", fin.get("Gold", {"val": 0, "pct_display": 0}), "✨", "👇"),
-        ("🥈 白银期货", fin.get("Silver", {"val": 0, "pct_display": 0}), "✨", "👇"),
-        ("💍 铂金期货", fin.get("Platinum", {"val": 0, "pct_display": 0}), "✨", "👇"),
-        ("🔩 铜期货", fin.get("Copper", {"val": 0, "pct_display": 0}), "📈", "📉"),
-        ("🏗️ 铝期货", fin.get("Aluminum", {"val": 0, "pct_display": 0}), "📈", "📉"),
-        ("🛢️ 布伦特原油", fin.get("Brent", {"val": 0, "pct_display": 0}), "⛽", "📉"),
-        ("₿ 比特币", fin.get("Bitcoin", {"val": 0, "pct_display": 0}), "🚀", "📉"),
-        ("Ξ 以太坊", fin.get("Ethereum", {"val": 0, "pct_display": 0}), "🚀", "📉"),
-    ]
-    for label, d, up, down in items:
-        v_str = f"{d['val']:,.0f}" if "比特币" in label else f"{d['val']:,.2f}"
-        full_lines.append(f"{label}: <b>${v_str}</b> ({up if d['pct_display'] >= 0 else down}{abs(d['pct_display']):.2f}%)")
-
-    full_lines.append("----------------------------")
-    full_lines.append(f"🛡️ <b>流动性利差 (FRED)</b>: 3M利差 <b>{irx_spread_bp:.1f} BP</b> | SOFR利差 <b>{ted_bp:.1f} BP</b>")
-
-    if crisis_mode:
-        generate_hedge_html(current_time, irx_spread_bp, ted_bp, fin)
-        pages_url = ""
-        if "/" in GITHUB_REPO:
-            owner, repo = GITHUB_REPO.split("/", 1)
-            pages_url = f"https://{owner}.github.io/{repo}/hedge_logic.html"
-        full_lines.append("\n🚨 <b>【高危预警】宏观流动性双指标突破 50 BP！</b>")
-        if pages_url:
-            full_lines.append(f"👉 避险决策大屏：{pages_url}")
-
-    full_lines.append("----------------------------\n<i>Source: Yahoo, OpenER &amp; FRED</i>")
-    final_message = "\n".join(full_lines)
-
-    # --- D. 双通道推送与 Google Sheets 同步 ---
-    title_prefix = "🚨【高危预警】" if crisis_mode else "🌐 "
-    wx_status = send_pushplus(f"{title_prefix}金融简报 ({current_time})", final_message)
-    tg_status = send_telegram(final_message)
-
-    sys_logs = [
-        [current_time, "GitHub Actions 数据采集", "SUCCESS", f"RunID: {run_id}, Rows: {len(raw_rows)}"],
-        [current_time, "Telegram 消息推送", tg_status, "Primary TG Bot"],
-        [current_time, "微信消息推送", wx_status, "PushPlus Gateway"],
-        [current_time, "Google Sheets 数据同步", "SUCCESS", f"Webhook Sync ({len(raw_rows)} rows)"]
-    ]
-    sync_to_google_sheets(raw_rows, sys_logs)
-
-    if rates:
-        with open(HISTORY_FILE, "w") as f:
-            json.dump({"rates": rates}, f)
-
-if __name__ == "__main__":
-    main()
+    irx_prev_bp = abs(dtb3_prev
