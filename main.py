@@ -19,13 +19,17 @@ MARKET_ASSETS = [
     ("TNX", "Index", "^TNX", "%"),
     ("S&P 500", "Index", "^GSPC", "USD"),
     ("NASDAQ", "Index", "^IXIC", "USD"),
-    ("KLCI", "Index", "^KLSE", "MYR"),
     ("Gold", "Commodity", "GC=F", "USD"),
     ("Silver", "Commodity", "SI=F", "USD"),
+    ("Platinum", "Commodity", "PL=F", "USD"),
+    ("Copper", "Commodity", "HG=F", "USD"),
+    ("Aluminum", "Commodity", "ALI=F", "USD"),
     ("Brent", "Commodity", "BZ=F", "USD"),
     ("Bitcoin", "Crypto", "BTC-USD", "USD"),
+    ("Ethereum", "Crypto", "ETH-USD", "USD"),
 ]
 
+# 监控货币列表
 currency_info = {"CNY": "CNY", "SGD": "SGD", "MYR": "MYR", "AUD": "AUD", "JPY": "JPY"}
 
 # --- 2. 数据获取函数 ---
@@ -41,7 +45,6 @@ def get_financial_data():
                 t = tickers.tickers[symbol]
                 current = float(t.fast_info["last_price"])
                 prev_close = float(t.fast_info["previous_close"])
-                # 底层存储为纯小数（如 0.0085 代表 +0.85%），保留完整精度
                 change_ratio = ((current - prev_close) / prev_close) if prev_close else 0.0
 
                 hist = t.history(period="2d")
@@ -73,7 +76,6 @@ def get_rates():
     try:
         data = requests.get(url, timeout=15).json()
         rates = data.get("rates", {})
-        # 提取 API 返回的 UTC 行情更新日期作为外汇 Market_Date
         unix_ts = data.get("time_last_update_unix")
         mkt_date = datetime.fromtimestamp(unix_ts, tz=timezone.utc).strftime("%Y-%m-%d") if unix_ts else ""
         return rates, mkt_date, "VALID"
@@ -105,6 +107,7 @@ def get_fred_latest(series_id):
 # --- 3. 浅色科技风宏观对冲大屏生成 ---
 
 def generate_hedge_html(ts_str, irx_spread_bp, ted_bp, fin):
+    """当 FRA-OIS 双指标突破 50 BP 时生成现代浅色科技风 hedge_logic.html"""
     gold_val = fin.get("Gold", {}).get("val", 0)
     brent_val = fin.get("Brent", {}).get("val", 0)
     tnx_val = fin.get("TNX", {}).get("val", 0)
@@ -233,7 +236,7 @@ def main():
     time_str = now_dt.strftime("%H:%M")
     current_time = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
-    # 计划采集时间桶（定时任务锁定为 0930 防止 GitHub 延迟导致去重失效；手动触发则取当前 YYYYMMDD_HHMM）
+    # 计划采集时间桶（定时任务锁定为 0930 防止 GitHub 延迟导致去重失效；手动触发取当前 YYYYMMDD_HHMM）
     event_name = os.getenv("GITHUB_EVENT_NAME", "")
     if event_name == "schedule":
         sched_bucket = f"{now_dt.strftime('%Y%m%d')}_0930"
@@ -277,7 +280,7 @@ def main():
     raw_rows = []
     fx_date = fx_mkt_date or date_str
 
-    # 1) 美元基准汇率 (保留完整浮点精度，Change_Pct 写入纯小数)
+    # 1) 美元基准汇率 (USD/CNY, USD/SGD, USD/MYR, USD/AUD, USD/JPY)
     for code in currency_info.keys():
         cv = float(rates.get(code, 0))
         pv = float(last_rates.get(code, cv))
@@ -306,7 +309,7 @@ def main():
                 "OpenER-API", rate_status, run_id, rec_id
             ])
 
-    # 3) 股市、大宗商品与加密货币
+    # 3) 股市指数、大宗商品与加密货币 (共 12 项)
     for name, info in fin.items():
         rec_id = f"{sched_bucket}_{name}"
         raw_rows.append([
@@ -352,9 +355,15 @@ def main():
     full_lines.append("----------------------------\n<b>📈 股市/大宗/加密币</b>")
     items = [
         ("🇺🇸 标普500", fin.get("S&P 500", {"val": 0, "pct_display": 0}), "🟢", "🔴"),
+        ("💻 纳斯达克", fin.get("NASDAQ", {"val": 0, "pct_display": 0}), "🟢", "🔴"),
         ("🏆 黄金期货", fin.get("Gold", {"val": 0, "pct_display": 0}), "✨", "👇"),
+        ("🥈 白银期货", fin.get("Silver", {"val": 0, "pct_display": 0}), "✨", "👇"),
+        ("💍 铂金期货", fin.get("Platinum", {"val": 0, "pct_display": 0}), "✨", "👇"),
+        ("🔩 铜期货", fin.get("Copper", {"val": 0, "pct_display": 0}), "📈", "📉"),
+        ("🏗️ 铝期货", fin.get("Aluminum", {"val": 0, "pct_display": 0}), "📈", "📉"),
         ("🛢️ 布伦特原油", fin.get("Brent", {"val": 0, "pct_display": 0}), "⛽", "📉"),
-        ("₿ 比特币", fin.get("Bitcoin", {"val": 0, "pct_display": 0}), "🚀", "📉")
+        ("₿ 比特币", fin.get("Bitcoin", {"val": 0, "pct_display": 0}), "🚀", "📉"),
+        ("Ξ 以太坊", fin.get("Ethereum", {"val": 0, "pct_display": 0}), "🚀", "📉"),
     ]
     for label, d, up, down in items:
         v_str = f"{d['val']:,.0f}" if "比特币" in label else f"{d['val']:,.2f}"
