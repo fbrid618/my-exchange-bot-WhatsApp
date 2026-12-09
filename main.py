@@ -223,16 +223,18 @@ def send_telegram(message):
         return f"FAILED: {str(e)[:40]}"
 
 def sync_to_google_sheets(raw_rows, sys_logs):
+    """返回 (同步状态, 实际新增行数)，用于多窗口补跑防重复推送"""
     if not GSHEET_WEBHOOK_URL or not GSHEET_WEBHOOK_SECRET:
-        return "SKIPPED"
+        return "SKIPPED", len(raw_rows)
     payload = {"secret": GSHEET_WEBHOOK_SECRET, "raw_rows": raw_rows, "sys_logs": sys_logs}
     try:
         r = requests.post(GSHEET_WEBHOOK_URL, json=payload, timeout=30)
         print(f"GAS Webhook Status: {r.status_code} | Response: {r.text[:150]}")
-        return r.json().get("status", "UNKNOWN")
+        res = r.json()
+        return res.get("status", "UNKNOWN"), int(res.get("inserted_raw", 0))
     except Exception as e:
         print(f"GAS Webhook Exception: {e}")
-        return f"FAILED: {str(e)[:40]}"
+        return f"FAILED: {str(e)[:40]}", len(raw_rows)
 
 # --- 5. 主程序 ---
 
@@ -243,7 +245,7 @@ def main():
     time_str = now_dt.strftime("%H:%M")
     current_time = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
-    # 计划采集时间桶
+    # 计划采集时间桶：所有定时补跑窗口共享同一个 0930 桶，实现幂等去重
     event_name = os.getenv("GITHUB_EVENT_NAME", "")
     if event_name == "schedule":
         sched_bucket = f"{now_dt.strftime('%Y%m%d')}_0930"
@@ -287,7 +289,6 @@ def main():
     raw_rows = []
     fx_date = fx_mkt_date or date_str
 
-    # 1) 美元基准汇率
     for code in currency_info.keys():
         cv = float(rates.get(code, 0))
         pv = float(last_rates.get(code, cv))
@@ -300,7 +301,6 @@ def main():
             "OpenER-API", rate_status, run_id, rec_id
         ])
 
-    # 2) 林吉特交叉汇率
     if rates.get("MYR") and rates.get("CNY") and rates.get("SGD"):
         for base in ["CNY", "SGD"]:
             cross_curr = float(rates["MYR"]) / float(rates[base])
@@ -316,7 +316,6 @@ def main():
                 "OpenER-API", rate_status, run_id, rec_id
             ])
 
-    # 3) 股市指数、大宗商品与加密货币
     for name, info in fin.items():
         rec_id = f"{sched_bucket}_{name}"
         raw_rows.append([
@@ -325,7 +324,6 @@ def main():
             info["currency"], "YahooFinance", info["status"], run_id, rec_id
         ])
 
-    # 4) 美联储 FRED 宏观流动性双利差指标
     macro_rows = [
         ("IRX_SPREAD_BP", irx_spread_bp, irx_prev_bp, irx_ratio),
         ("TED_SPREAD_BP", ted_bp, ted_prev_bp, ted_ratio),
@@ -338,7 +336,18 @@ def main():
             "FRED", macro_status, run_id, rec_id
         ])
 
-    # --- C. 构造微信 & Telegram 统一简报（全部统一为 🔴▲ 红色上涨 / 🟢▼ 绿色下跌） ---
+    # --- C. 先同步写入 Google Sheets，获取实际新增行数（防止补跑窗口重复发简报） ---
+    pre_logs = [
+        [current_time, "GitHub Actions 数据采集", "SUCCESS", f"RunID: {run_id}, Event: {event_name or 'manual'}, Rows: {len(raw_rows)}"]
+    ]
+    sync_status, inserted_count = sync_to_google_sheets(raw_rows, pre_logs)
+
+    # 若为定时补跑窗口且今日 0930 数据已入库（inserted_count == 0），则静默结束不重复推送
+    if event_name == "schedule" and sync_status == "SUCCESS" and inserted_count == 0:
+        print(f"今日批次 {sched_bucket} 已在更早窗口完成入库，本次补跑静默跳过推送。")
+        return
+
+    # --- D. 构造并发送微信 & Telegram 统一简报 ---
     full_lines = [
         "🌐 <b>水无溢 · 全球金融快报</b>",
         f"📅 {current_time}",
@@ -392,18 +401,16 @@ def main():
     full_lines.append("----------------------------\n<i>Source: Yahoo, OpenER &amp; FRED</i>")
     final_message = "\n".join(full_lines)
 
-    # --- D. 双通道推送与 Google Sheets 同步 ---
     title_prefix = "🚨【高危预警】" if crisis_mode else "🌐 "
     wx_status = send_pushplus(f"{title_prefix}金融简报 ({current_time})", final_message)
     tg_status = send_telegram(final_message)
 
-    sys_logs = [
-        [current_time, "GitHub Actions 数据采集", "SUCCESS", f"RunID: {run_id}, Rows: {len(raw_rows)}"],
+    post_logs = [
         [current_time, "Telegram 消息推送", tg_status, "Primary TG Bot"],
         [current_time, "微信消息推送", wx_status, "PushPlus Gateway"],
-        [current_time, "Google Sheets 数据同步", "SUCCESS", f"Webhook Sync ({len(raw_rows)} rows)"]
+        [current_time, "Google Sheets 数据同步", sync_status, f"Inserted {inserted_count} rows"]
     ]
-    sync_to_google_sheets(raw_rows, sys_logs)
+    sync_to_google_sheets([], post_logs)
 
     if rates:
         with open(HISTORY_FILE, "w") as f:
